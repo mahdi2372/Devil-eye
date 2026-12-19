@@ -14,6 +14,7 @@ from .drivers import DriverCollector
 from .etw import EtwCollector
 from .eventlog import EventLogCollector
 from .forensics import ForensicTimelineCollector
+from .kernel_boot import KernelBootCollector
 from .memory import MemoryCollector
 from .modules import ModuleCollector
 from .network import NetworkCollector
@@ -33,6 +34,7 @@ def all_collectors() -> List[Collector]:
         ModuleCollector(),
         ServiceCollector(),
         DriverCollector(),
+        KernelBootCollector(),
         OverlayCollector(),
         SignatureCollector(),
         MemoryCollector(),

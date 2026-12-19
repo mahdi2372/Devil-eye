@@ -9,6 +9,7 @@ executing anything or touching process memory.
 from __future__ import annotations
 
 import math
+import ntpath
 import os
 import re
 import struct
@@ -63,6 +64,20 @@ INPUT_HOOK_APIS = {
     "mouse_event",
     "SendInput",
     "keybd_event",
+}
+
+KERNEL_DANGEROUS_APIS = {
+    "MmMapIoSpace",
+    "MmMapIoSpaceEx",
+    "MmCopyVirtualMemory",
+    "ZwMapViewOfSection",
+    "ZwOpenSection",
+    "KeStackAttachProcess",
+    "PsLookupProcessByProcessId",
+    "ObRegisterCallbacks",
+    "PsSetCreateProcessNotifyRoutine",
+    "PsSetCreateProcessNotifyRoutineEx",
+    "IoCreateSymbolicLink",
 }
 
 CHEAT_STRING_PATTERNS = [
@@ -169,6 +184,7 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
         "memory_rw_apis": [],
         "injection_apis": [],
         "input_hook_apis": [],
+        "kernel_apis": [],
         "cheat_keywords": [],
         "auth_sdk_hits": [],
         "version_info": {},
@@ -263,6 +279,7 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
     mem_rw: List[str] = []
     inj: List[str] = []
     inp: List[str] = []
+    krn: List[str] = []
     if import_rva:
         imp_off = _rva_to_offset(import_rva, sections)
         if imp_off is not None:
@@ -300,16 +317,19 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
                         inj.append(fname)
                     elif fname in INPUT_HOOK_APIS and fname not in inp:
                         inp.append(fname)
+                    elif fname in KERNEL_DANGEROUS_APIS and fname not in krn:
+                        krn.append(fname)
 
     info["memory_rw_apis"] = mem_rw
     info["injection_apis"] = inj
     info["input_hook_apis"] = inp
+    info["kernel_apis"] = krn
 
     # VersionInfo + masquerade check
     ver = _extract_version_strings(blob)
     info["version_info"] = ver
     orig = (ver.get("OriginalFilename") or "").strip().lower()
-    actual = os.path.basename(path).lower()
+    actual = ntpath.basename(path).lower()
     if orig and actual and orig != actual and orig in KNOWN_MASQUERADE_ORIGINALS:
         info["masquerade_original"] = ver.get("OriginalFilename", "")
 
@@ -328,7 +348,7 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
         for label, pat in AUTH_SDK_PATTERNS:
             if pat.search(sample) or pat.search(utf16_ascii) or (tail and (pat.search(tail) or pat.search(tail_utf16))):
                 auth_hits.append(label)
-        if os.path.basename(path).lower().startswith("keyauth") and "keyauth_dll" not in auth_hits:
+        if ntpath.basename(path).lower().startswith("keyauth") and "keyauth_dll" not in auth_hits:
             auth_hits.append("keyauth_dll")
         info["auth_sdk_hits"] = auth_hits
 

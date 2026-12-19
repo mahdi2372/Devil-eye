@@ -88,6 +88,14 @@ python -m devils_eye monitor --interval 10
 python -m devils_eye forensic
 python -m devils_eye scan --forensic
 
+# Offline mounted Windows image / triage scan:
+python -m devils_eye offline --root E:\
+
+# Export & cryptographically verify tamper-evident forensic bundle:
+python -m devils_eye export
+python -m devils_eye verify-bundle data\exports\DevilsEye-Forensic-<id>.zip
+python -m devils_eye verify-db
+
 # Launch the dashboard (runs a scan first, then serves the UI):
 python -m devils_eye serve --port 8080
 ```

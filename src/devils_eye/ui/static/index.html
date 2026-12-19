@@ -17,6 +17,7 @@
     <a data-panel="memory">🧠 Memory Integrity</a>
     <a data-panel="files">📁 3rd-Party &amp; Files</a>
     <a data-panel="forensic">🕵️ Full Forensic (A–Z)</a>
+    <a data-panel="kernel">🛡️ Kernel &amp; Boot</a>
     <a data-panel="drivers">🛞 Driver Scanner</a>
     <a data-panel="persistence">🪝 Persistence Scanner</a>
     <a data-panel="telemetry">📡 Telemetry Status</a>
@@ -38,6 +39,7 @@
     <button id="btn-scan" class="btn primary">▶ Run scan</button>
     <button id="btn-forensic" class="btn">🕵️ Full Forensic</button>
     <button id="btn-monitor" class="btn">＋ Monitor pass</button>
+    <a class="btn" href="/api/export" target="_blank">📦 Export Bundle</a>
   </header>
 
   <section id="panel-dashboard" class="panel active">
@@ -96,6 +98,16 @@
     <h2>USB Devices &amp; Non-OS Firewall Rules</h2>
     <table id="tbl-usb"><thead><tr><th>Last Seen</th><th>Device</th><th>Serial</th></tr></thead><tbody></tbody></table>
     <table id="tbl-fw"><thead><tr><th>Action</th><th>Dir</th><th>Rule Name</th><th>Application</th><th>On disk</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="panel-kernel" class="panel">
+    <p class="hint">UEFI Secure Boot, Boot Configuration (bcdedit), Code Integrity / HVCI / ELAM, BYOVD, Cross-View Rootkit Checks, Minifilters &amp; Tamper-Evident Log Chain.</p>
+    <h2>Kernel, UEFI &amp; Boot Integrity Posture</h2>
+    <pre id="kernel-posture">Run a scan to inspect UEFI Secure Boot, bcdedit, HVCI, ELAM &amp; log integrity chain.</pre>
+    <h2>Loaded &amp; Registered Kernel Drivers (Provenance &amp; Cross-View)</h2>
+    <table id="tbl-kernel-drivers"><thead><tr><th>Name</th><th>Path</th><th>Start</th><th>State</th><th>Signature</th><th>Publisher</th><th>Hidden</th></tr></thead><tbody></tbody></table>
+    <h2>File System Minifilters (fltmc)</h2>
+    <table id="tbl-minifilters"><thead><tr><th>Filter</th><th>Altitude</th><th>Instances</th><th>Frame</th></tr></thead><tbody></tbody></table>
   </section>
 
   <section id="panel-drivers" class="panel">

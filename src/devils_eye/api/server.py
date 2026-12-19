@@ -144,6 +144,27 @@ def make_handler(state: DashboardState):
                                 self.wfile.write(data)
                                 return
                     return self._json({"error": "no report yet"}, 404)
+                if p == "/api/chain":
+                    return self._json(store.verify_integrity_chain(scan_id or None))
+                if p == "/api/export":
+                    if state.latest and len(state.latest.report_paths) >= 2:
+                        from ..reporting.exporter import export_forensic_bundle
+                        rjson = next((x for x in state.latest.report_paths if x.endswith(".json")), "")
+                        rhtml = next((x for x in state.latest.report_paths if x.endswith(".html")), "")
+                        if rjson and rhtml:
+                            zip_path = export_forensic_bundle(
+                                state.latest.scan_id, Path(rjson), Path(rhtml),
+                                store, state.orchestrator.workspace / "exports",
+                            )
+                            data = zip_path.read_bytes()
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/zip")
+                            self.send_header("Content-Disposition", f'attachment; filename="{zip_path.name}"')
+                            self.send_header("Content-Length", str(len(data)))
+                            self.end_headers()
+                            self.wfile.write(data)
+                            return
+                    return self._json({"error": "run a scan first"}, 404)
                 if p == "/api/allowlist":
                     from ..allowlist.reputation import ReputationService
                     rep = ReputationService(state.orchestrator.policy)

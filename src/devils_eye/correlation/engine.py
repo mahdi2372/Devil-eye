@@ -86,17 +86,27 @@ class CorrelationEngine:
             add((ev.process_path or ev.data.get("data") or "").lower(), f"persistence:{ev.source}")
             add((ev.data.get("data") or "").split(" ")[0].lower(), f"persistence:{ev.source}")
         for ev in snapshot.services + snapshot.drivers:
-            add((ev.data.get("image_path") or "").lower(), f"{ev.kind}:{ev.source}")
+            dpath = (ev.data.get("image_path") or "").lower()
+            add(dpath, f"{ev.kind}:{ev.source}")
+            if ev.kind == "driver":
+                if ev.data.get("cross_view_hidden_wmi") or ev.data.get("exists_on_disk") is False:
+                    add(dpath, "cross_view:kernel")
+                if ev.data.get("start") in ("BOOT", "SYSTEM", "AUTO"):
+                    add(dpath, "boot_driver_registry")
         for ev in snapshot.tasks:
             action = (ev.data.get("actions") or "").split(";")[0].strip().strip('"')
             add((action.split(" ")[0] if action else "").lower(), f"task:{ev.source}")
         for ev in snapshot.events:
-            for key_field in ("Image", "SourceImage", "TargetImage", "NewProcessName"):
+            for key_field in ("Image", "SourceImage", "TargetImage", "NewProcessName", "ImageLoaded", "FilePath"):
                 p = (ev.data.get("fields") or {}).get(key_field)
                 if p:
                     add(p.lower(), f"event:{ev.source}#{ev.data.get('event_id')}")
         for p, pe in snapshot.pe_files.items():
-            if pe.get("packers") or pe.get("cheat_keywords") or pe.get("injection_apis") or pe.get("memory_rw_apis") or pe.get("masquerade_original"):
+            if (
+                pe.get("packers") or pe.get("cheat_keywords") or pe.get("injection_apis")
+                or pe.get("memory_rw_apis") or pe.get("masquerade_original")
+                or pe.get("auth_sdk_hits") or pe.get("kernel_apis")
+            ):
                 view = snapshot.find_process_by_path(p)
                 add(view.key if view else p, "pe_analysis")
         for ov in snapshot.overlays:
@@ -121,4 +131,6 @@ class CorrelationEngine:
                 dpath = (df.data.get("path") or df.data.get("value") or df.process_path or "").lower()
                 view = snapshot.find_process_by_path(dpath)
                 add(view.key if view else dpath, f"defender:{comp}")
+            elif comp in ("boot_config", "uefi_secure_boot", "code_integrity_hvci_elam", "cross_view_process"):
+                add((df.process_path or comp).lower(), f"kernel_telemetry:{comp}")
         return m

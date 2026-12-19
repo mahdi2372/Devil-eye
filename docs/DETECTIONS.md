@@ -60,6 +60,61 @@ coverage-scaled picture.
 | **Severity** | 10.0 / 10 |
 | **Risk contribution** | Critical: ring-0 code can read/write any game memory. |
 
+### DE-KRN-001 — Boot configuration integrity weakened (TESTSIGNING / NOINTEGRITYCHECKS)
+
+| Aspect | Detail |
+|---|---|
+| **What** | BCD boot options or SystemStartOptions enable TESTSIGNING, NOINTEGRITYCHECKS, DEBUG, or disable NX. |
+| **Where** | bcdedit /enum {current} and HKLM\SYSTEM\CurrentControlSet\Control\SystemStartOptions. |
+| **Evidence** | Boot configuration telemetry evidence. |
+| **Base confidence** | 0.9 |
+| **Severity** | 8.5 / 10 |
+| **Risk contribution** | Very high: unsigned kernel cheat drivers and rootkits rely on TESTSIGNING or disabled integrity checks. |
+
+### DE-KRN-002 — UEFI Secure Boot disabled or Legacy BIOS firmware
+
+| Aspect | Detail |
+|---|---|
+| **What** | UEFI Secure Boot is disabled or system booted in Legacy BIOS without UEFI Secure Boot verification. |
+| **Where** | Confirm-SecureBootUEFI / SecureBoot\State / FirmwareType. |
+| **Evidence** | UEFI Secure Boot telemetry evidence. |
+| **Base confidence** | 0.85 |
+| **Severity** | 2.5 / 10 |
+| **Risk contribution** | Low posture signal alone (common on custom PCs), but lowers boot-chain assurance when combined with unsigned drivers. |
+
+### DE-KRN-003 — HVCI (Memory Integrity) or Vulnerable Driver Blocklist disabled
+
+| Aspect | Detail |
+|---|---|
+| **What** | Hypervisor-Protected Code Integrity (HVCI) or Microsoft Vulnerable Driver Blocklist is disabled. |
+| **Where** | Win32_DeviceGuard / HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard & CI\Config. |
+| **Evidence** | Code Integrity / DeviceGuard telemetry evidence. |
+| **Base confidence** | 0.8 |
+| **Severity** | 2.5 / 10 |
+| **Risk contribution** | Low posture signal alone (gaming PCs/emulators sometimes turn HVCI off), but enables BYOVD attacks. |
+
+### DE-KRN-004 — BYOVD vulnerable kernel driver or memory-mapping driver detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | A documented BYOVD vulnerable driver (e.g. iqvw64e/RTCore64/WinRing0/dbutil) or non-Microsoft .sys importing MmMapIoSpace/MmCopyVirtualMemory is present. |
+| **Where** | Driver inventory + static .sys PE imports + BYOVD catalog. |
+| **Evidence** | Driver evidence + static PE/SHA-256 inspection. |
+| **Base confidence** | 0.92 |
+| **Severity** | 9.5 / 10 |
+| **Risk contribution** | Critical: BYOVD drivers grant arbitrary Ring-0 physical/virtual memory read-write to bypass anti-cheat. |
+
+### DE-KRN-005 — Cross-view kernel rootkit or hidden module/process anomaly
+
+| Aspect | Detail |
+|---|---|
+| **What** | Kernel module or running process differs between OS views (EnumDeviceDrivers/Registry vs Win32_SystemDriver, Toolhelp32 vs Win32_Process, or loaded driver missing on disk). |
+| **Where** | Cross-view kernel module & process comparison. |
+| **Evidence** | CrossView EnumDeviceDrivers / RegistryServices / Toolhelp32 evidence. |
+| **Base confidence** | 0.9 |
+| **Severity** | 9.5 / 10 |
+| **Risk contribution** | Critical: discrepancy between kernel/registry/WMI/disk views is the hallmark of rootkits and manually mapped drivers. |
+
 ## Category: `file_integrity`
 
 ### DE-AUTH-001 — KeyAuth or cheat licensing/auth SDK detected
@@ -202,6 +257,17 @@ coverage-scaled picture.
 
 ## Category: `persistence`
 
+### DE-KRN-006 — Kernel persistence: non-standard driver path or ServiceDll hijack
+
+| Aspect | Detail |
+|---|---|
+| **What** | A Boot/System/Auto driver resides outside System32\drivers or a svchost ServiceDll points outside System32. |
+| **Where** | HKLM\SYSTEM\CurrentControlSet\Services. |
+| **Evidence** | Driver/Registry persistence evidence + Authenticode status. |
+| **Base confidence** | 0.8 |
+| **Severity** | 7.5 / 10 |
+| **Risk contribution** | High: unauthorized boot-time persistence or ServiceDll injection. |
+
 ### DE-PERS-001 — Run key pointing at writable/shared location
 
 | Aspect | Detail |
@@ -332,6 +398,17 @@ coverage-scaled picture.
 | **Base confidence** | 0.85 |
 | **Severity** | 7.0 / 10 |
 | **Risk contribution** | High: Free Fire panel loaders routinely instruct users to add Defender exclusions for Downloads/Temp/.exe. |
+
+### DE-KRN-007 — Kernel driver load or Code Integrity enforcement telemetry event
+
+| Aspect | Detail |
+|---|---|
+| **What** | Sysmon EID 6 logged an unsigned driver load, CodeIntegrity logged a blocked/failed driver (3033/3034/3076/3077), or System 7045 installed a staged service/driver. |
+| **Where** | Sysmon/Operational, CodeIntegrity/Operational, System EVTX. |
+| **Evidence** | Windows EVTX kernel/driver load event record. |
+| **Base confidence** | 0.85 |
+| **Severity** | 8.0 / 10 |
+| **Risk contribution** | High: direct kernel driver load or block evidence even if driver later unloaded. |
 
 ### DE-TEL-001 — CreateRemoteThread into the protected process
 

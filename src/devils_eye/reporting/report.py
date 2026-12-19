@@ -132,8 +132,15 @@ class ReportBuilder:
             "drivers": [
                 {"name": ev.data.get("name"), "path": ev.data.get("image_path"),
                  "state": ev.data.get("state"), "start": ev.data.get("start"),
-                 "signature": ev.data.get("signature_status") or ("Valid" if ev.data.get("signed") else "NotSigned")}
+                 "publisher": ev.data.get("publisher") or "",
+                 "sha256": ev.data.get("sha256") or "",
+                 "cross_view_hidden": bool(ev.data.get("cross_view_hidden_wmi")),
+                 "signature": ev.data.get("signature_status") or ("Valid" if ev.data.get("signed") else "NotSigned" if ev.data.get("signed") is False else "Unknown")}
                 for ev in snapshot.drivers
+            ],
+            "kernel_posture": self._kernel_posture(snapshot, store, session.scan_id),
+            "minifilters": [
+                a.data for a in snapshot.artifacts if a.data.get("artifact") == "minifilter"
             ],
             "persistence": [
                 {"category": ev.data.get("category"), "key": f"{ev.data.get('hive')}\\{ev.data.get('key')}",
@@ -255,6 +262,11 @@ class ReportBuilder:
         fw_rows = [
             [f["action"], f["dir"], f["name"], f["path"], f["on_disk"]]
             for f in p.get("firewall_rules", [])
+        ]
+        kp = p.get("kernel_posture") or {}
+        mf_rows = [
+            [m.get("name", ""), m.get("altitude", ""), m.get("instances", ""), m.get("frame", "")]
+            for m in p.get("minifilters", [])
         ]
         sys_ov = p.get("system_overview", {})
         profiles_txt = ", ".join(pr.get("user", "") for pr in (sys_ov.get("user_profiles") or [])) or "—"
@@ -504,8 +516,25 @@ footer {{
 <h2>Non-OS Firewall Rules</h2>
 {table(["Action", "Dir", "Rule Name", "Application", "On disk"], fw_rows, "no non-OS firewall rules recorded")}
 
-<h2>Drivers</h2>
+<h2>Kernel, UEFI Secure Boot, HVCI, ELAM &amp; Tamper-Evident Chain</h2>
+<div class="card"><p style="margin:0">
+  <b>Firmware / Secure Boot:</b> {esc(str(kp.get("firmware_type") or "unavailable"))} ·
+  SecureBoot={esc(str(kp.get("secure_boot_enabled")))} ·
+  <b>Boot Config:</b> testsigning={esc(str(kp.get("testsigning", "unknown")))},
+  nointegritychecks={esc(str(kp.get("nointegritychecks", "unknown")))},
+  debug={esc(str(kp.get("debug", "unknown")))}<br>
+  <b>Code Integrity / HVCI / Blocklist:</b> HVCI={esc(str(kp.get("hvci_running")))},
+  VBS={esc(str(kp.get("vbs_running")))},
+  VulnerableDriverBlocklist={esc(str(kp.get("vulnerable_driver_blocklist")))} ·
+  <b>ELAM Drivers:</b> {esc(", ".join(kp.get("elam_drivers") or []) or "none reported")}<br>
+  <b>Evidence Log Hash Chain:</b> valid={esc(str((kp.get("tamper_chain") or {}).get("valid")))}
+  ({esc(str((kp.get("tamper_chain") or {}).get("total_entries", 0)))} entries,
+  head <code>{esc(str((kp.get("tamper_chain") or {}).get("chain_head", ""))[:16])}…</code>)
+</p></div>
+
+<h2>Drivers &amp; Minifilters</h2>
 {table(["Name", "Path", "State", "Signature"], drv_rows, "no drivers captured")}
+{table(["Minifilter", "Altitude", "Instances", "Frame"], mf_rows, "no minifilters captured")}
 
 <h2>Persistence findings</h2>
 {table(["Category", "Key", "Value", "Data"], pers_rows, "no persistence entries captured")}
@@ -528,6 +557,42 @@ footer {{
   <span>coverage {100 * cov:.0f}% · confidence {100 * float(v.get("confidence") or 0):.0f}%</span>
 </footer>
 </div></body></html>'''
+
+    @staticmethod
+    def _kernel_posture(snapshot, store, scan_id: str) -> Dict:
+        out: Dict = {
+            "tamper_chain": store.verify_integrity_chain(scan_id) if store else {},
+        }
+        for ev in snapshot.defender:
+            comp = ev.data.get("component") or ""
+            if comp == "uefi_secure_boot":
+                out.update({
+                    "firmware_type": ev.data.get("firmware_type"),
+                    "secure_boot_enabled": ev.data.get("secure_boot_enabled"),
+                    "uefi_chain_sizes": ev.data.get("uefi_chain_sizes"),
+                    "tpm": ev.data.get("tpm"),
+                    "measured_boot_logs": ev.data.get("measured_boot_logs"),
+                })
+            elif comp == "boot_config":
+                out.update({
+                    "testsigning": ev.data.get("testsigning"),
+                    "nointegritychecks": ev.data.get("nointegritychecks"),
+                    "debug": ev.data.get("debug"),
+                    "boot_path": ev.data.get("boot_path"),
+                    "nx": ev.data.get("nx"),
+                })
+            elif comp == "code_integrity_hvci_elam":
+                out.update({
+                    "vbs_running": ev.data.get("vbs_running"),
+                    "hvci_running": ev.data.get("hvci_running"),
+                    "ci_enforcement_status": ev.data.get("ci_enforcement_status"),
+                    "vulnerable_driver_blocklist": ev.data.get("vulnerable_driver_blocklist"),
+                    "elam_drivers": ev.data.get("elam_drivers"),
+                    "elam_policy": ev.data.get("elam_policy"),
+                })
+            elif comp == "efi_partition":
+                out["efi_partition"] = ev.data
+        return out
 
     @staticmethod
     def _pe_summary(pe: Dict) -> str:
@@ -721,8 +786,9 @@ footer {{
                 eid = ev.data.get("event_id")
                 fields = ev.data.get("fields") or {}
                 summary = (
-                    fields.get("Image") or fields.get("TargetImage") or fields.get("NewProcessName")
-                    or fields.get("FilePath") or ev.data.get("task") or (ev.data.get("message") or "").splitlines()[0]
+                    fields.get("Image") or fields.get("TargetImage") or fields.get("ImageLoaded")
+                    or fields.get("NewProcessName") or fields.get("FilePath")
+                    or ev.data.get("task") or ((ev.data.get("message") or "").splitlines() or [""])[0]
                 )
                 add(None, f"EVTX ({ch})", f"Event #{eid}", str(summary), tc)
 

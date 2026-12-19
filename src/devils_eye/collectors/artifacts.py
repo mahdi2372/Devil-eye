@@ -18,6 +18,7 @@ from __future__ import annotations
 import codecs
 import ctypes
 import glob
+import ntpath
 import os
 import struct
 from pathlib import Path
@@ -264,7 +265,7 @@ class ArtifactCollector(Collector):
                                         "subsource": label,
                                         "path": norm_path,
                                         "raw_path": val,
-                                        "executable": os.path.basename(norm_path),
+                                        "executable": ntpath.basename(norm_path),
                                         "last_run_filetime": last_ft,
                                         "last_run_ts": last_ts,
                                         "last_run_iso": format_iso(last_ts),
@@ -344,7 +345,7 @@ class ArtifactCollector(Collector):
                                 data={
                                     "artifact": "userassist",
                                     "path": path,
-                                    "executable": os.path.basename(path),
+                                    "executable": ntpath.basename(path),
                                     "run_count": run_count,
                                     "last_run_ts": last_ts,
                                     "last_run_iso": format_iso(last_ts),

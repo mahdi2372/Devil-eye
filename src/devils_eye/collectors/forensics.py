@@ -16,6 +16,7 @@ from PC Day 1 (OS InstallDate) through the present, strictly read-only:
 
 from __future__ import annotations
 
+import ntpath
 import os
 import shutil
 import sqlite3
@@ -299,7 +300,7 @@ class ForensicTimelineCollector(Collector):
                         data={
                             "artifact": "muicache",
                             "path": path,
-                            "executable": os.path.basename(path),
+                            "executable": ntpath.basename(path),
                             "label": str(data or "")[:200],
                             "exists_on_disk": exists,
                         },
@@ -477,7 +478,7 @@ class ForensicTimelineCollector(Collector):
                                                         "artifact": "comdlg_mru",
                                                         "subsource": sub,
                                                         "path": p,
-                                                        "executable": os.path.basename(p),
+                                                        "executable": ntpath.basename(p),
                                                         "exists_on_disk": Path(p).exists(),
                                                     },
                                                 )
@@ -509,7 +510,7 @@ class ForensicTimelineCollector(Collector):
                                 data={
                                     "artifact": "recent_lnk",
                                     "path": target,
-                                    "executable": os.path.basename(target),
+                                    "executable": ntpath.basename(target),
                                     "ts": st.st_mtime,
                                     "ts_iso": format_iso(st.st_mtime),
                                     "exists_on_disk": Path(target).exists(),
@@ -623,7 +624,7 @@ class ForensicTimelineCollector(Collector):
                         data={
                             "artifact": "firewall_rule",
                             "path": app,
-                            "executable": os.path.basename(app),
+                            "executable": ntpath.basename(app),
                             "name": parts.get("Name", ""),
                             "action": parts.get("Action", ""),
                             "dir": parts.get("Dir", ""),
@@ -674,7 +675,7 @@ class ForensicTimelineCollector(Collector):
                                 "artifact": "browser_download",
                                 "browser": browser,
                                 "path": tstr,
-                                "executable": os.path.basename(tstr),
+                                "executable": ntpath.basename(tstr),
                                 "url": str(url or "")[:300],
                                 "size": int(tbytes or 0),
                                 "ts": ts,

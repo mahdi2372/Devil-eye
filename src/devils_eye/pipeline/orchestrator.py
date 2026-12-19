@@ -83,7 +83,7 @@ class Orchestrator:
         self._known_subjects: set = set()
 
     # ------------------------------------------------------------------
-    def run(self, mode: str = "scan") -> ScanSession:
+    def run(self, mode: str = "scan", offline_root: Optional[Path] = None) -> ScanSession:
         session = ScanSession(scan_id=uuid.uuid4().hex[:12], mode=mode)
         session.store_path = str(self.store.path)
         self.store.begin_scan(session.scan_id, mode, json.dumps(self.policy.raw, default=str))
@@ -100,8 +100,13 @@ class Orchestrator:
         log.info("environment: %s", env_note)
 
         # 2-3. collectors (isolated)
+        if offline_root is not None:
+            from ..collectors.offline import OfflineImageCollector
+            collectors = [OfflineImageCollector(Path(offline_root))]
+        else:
+            collectors = all_collectors()
         evidences = []
-        for collector in all_collectors():
+        for collector in collectors:
             result = run_collector(collector, ctx)
             session.availability.extend(result.availability)
             for err in result.errors:

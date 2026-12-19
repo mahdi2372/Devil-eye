@@ -8,11 +8,13 @@ Imported by the DetectionEngine; every rule executes in isolation.
 
 from __future__ import annotations
 
+import ntpath
 import os
 import re
 from typing import Dict, List
 
 from ..collectors.helpers import is_self_meipass, is_self_process
+from ..collectors.kernel_boot import load_byovd_catalog
 from ..collectors.pe_inspect import PROXY_DLL_NAMES
 from ..core.config import Policy
 from ..core.models import Evidence, Indicator
@@ -410,7 +412,7 @@ def third_party_or_proxy_dll(snap: HostSnapshot, policy: Policy) -> List[Indicat
         for mod in view.modules:
             d = mod.data
             mpath = d.get("module_path") or ""
-            mname = (d.get("name") or os.path.basename(mpath)).lower()
+            mname = (d.get("name") or ntpath.basename(mpath)).lower()
             if not mpath or d.get("signed") is not False or _in_system_dir(mpath):
                 continue
             is_proxy = mname in PROXY_DLL_NAMES
@@ -512,7 +514,7 @@ def packed_unsigned_pe(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
         if high_ent:
             details.append("entropy=" + ",".join(high_ent[:3]))
         out.append(_mk(
-            f"Packed/obfuscated unsigned binary: {os.path.basename(path)}",
+            f"Packed/obfuscated unsigned binary: {ntpath.basename(path)}",
             f"'{path}' ({'; '.join(details)}).",
             target, ev_ids, location=path, confidence=0.8 if packers else 0.7,
             include_publisher=isinstance(target, ProcessView), sha256=sha, publisher=pub,
@@ -559,7 +561,7 @@ def suspicious_pe_capabilities(snap: HostSnapshot, policy: Policy) -> List[Indic
         conf = 0.9 if (masq or len(kw) >= 2 or (kw and (has_write or inj))) else 0.8 if (kw or inj) else 0.72
         sev = 8.5 if (masq or (kw and (has_write or inj))) else 7.5
         ind = _mk(
-            f"Suspicious panel/cheat PE traits: {os.path.basename(path)}",
+            f"Suspicious panel/cheat PE traits: {ntpath.basename(path)}",
             f"'{path}' — {'; '.join(signals)}.",
             target, ev_ids, location=path, confidence=conf,
             include_publisher=isinstance(target, ProcessView), sha256=sha, publisher=pub,
@@ -592,7 +594,7 @@ def keyauth_or_auth_sdk(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
             continue
         seen.add(path.lower())
         out.append(_mk(
-            f"KeyAuth / panel auth SDK detected in {os.path.basename(path)}",
+            f"KeyAuth / panel auth SDK detected in {ntpath.basename(path)}",
             f"'{path}' matched auth SDK indicators ({', '.join(hits)}).",
             target, ev_ids, location=path,
             confidence=0.92 if any("domain" in h or "api" in h or "dll" in h for h in hits) else 0.8,
@@ -602,7 +604,7 @@ def keyauth_or_auth_sdk(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     for view in snap.processes.values():
         for mod in view.modules:
             mpath = mod.data.get("module_path") or ""
-            mname = (mod.data.get("name") or os.path.basename(mpath)).lower()
+            mname = (mod.data.get("name") or ntpath.basename(mpath)).lower()
             if mname.startswith("keyauth") and mpath.lower() not in seen and mod.data.get("signed") is not True:
                 seen.add(mpath.lower())
                 out.append(_mk(
@@ -1091,6 +1093,275 @@ def telemetry_tamper_events(snap: HostSnapshot, policy: Policy) -> List[Indicato
 
 
 # ==========================================================================
+# Kernel, Boot, UEFI Secure Boot, HVCI, BYOVD & Cross-View Rootkit Checks
+# ==========================================================================
+
+@rule(
+    "DE-KRN-001", "Boot configuration integrity weakened (TESTSIGNING / NOINTEGRITYCHECKS)",
+    "driver", 8.5, 0.9,
+    what="BCD boot options or SystemStartOptions enable TESTSIGNING, NOINTEGRITYCHECKS, DEBUG, or disable NX.",
+    where="bcdedit /enum {current} and HKLM\\SYSTEM\\CurrentControlSet\\Control\\SystemStartOptions.",
+    evidence="Boot configuration telemetry evidence.",
+    risk="Very high: unsigned kernel cheat drivers and rootkits rely on TESTSIGNING or disabled integrity checks.",
+)
+def boot_integrity_weakened(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        comp = ev.data.get("component") or ""
+        if comp == "boot_config":
+            bad = []
+            for k in ("testsigning", "nointegritychecks", "debug"):
+                if str(ev.data.get(k, "")).lower() in ("yes", "on", "true", "1"):
+                    bad.append(f"{k}={ev.data.get(k)}")
+            if str(ev.data.get("nx", "")).lower() == "alwaysoff":
+                bad.append("nx=AlwaysOff")
+            if "disable_integrity_checks" in str(ev.data.get("loadoptions", "")).lower():
+                bad.append("DISABLE_INTEGRITY_CHECKS")
+            if bad:
+                out.append(_mk(
+                    f"Boot integrity weakened: {', '.join(bad)}",
+                    f"bcdedit reports weakened kernel enforcement ({', '.join(bad)}).",
+                    "BootConfiguration", [ev.id], location="BCD\\{current}", confidence=0.92,
+                ))
+        elif comp == "start_options":
+            opts = str(ev.data.get("options") or "").upper()
+            hits = [tok for tok in ("TESTSIGNING", "NOINTEGRITYCHECKS", "DISABLE_INTEGRITY_CHECKS") if tok in opts]
+            if hits:
+                out.append(_mk(
+                    f"Kernel StartOptions flag: {', '.join(hits)}",
+                    f"Active kernel SystemStartOptions contains: '{opts}'.",
+                    "BootConfiguration", [ev.id], location="SystemStartOptions", confidence=0.9,
+                ))
+    return out
+
+
+@rule(
+    "DE-KRN-002", "UEFI Secure Boot disabled or Legacy BIOS firmware",
+    "driver", 2.5, 0.85,
+    what="UEFI Secure Boot is disabled or system booted in Legacy BIOS without UEFI Secure Boot verification.",
+    where="Confirm-SecureBootUEFI / SecureBoot\\State / FirmwareType.",
+    evidence="UEFI Secure Boot telemetry evidence.",
+    risk="Low posture signal alone (common on custom PCs), but lowers boot-chain assurance when combined with unsigned drivers.",
+)
+def secure_boot_disabled(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "uefi_secure_boot":
+            continue
+        fw = ev.data.get("firmware_type") or ""
+        sb = ev.data.get("secure_boot_enabled")
+        if sb is False or fw == "Legacy BIOS":
+            out.append(_mk(
+                f"Boot posture: Secure Boot disabled ({fw})",
+                f"Firmware={fw}, SecureBoot={sb}, TPM={ev.data.get('tpm')}.",
+                "UEFI_SecureBoot", [ev.id], location="UEFI/SecureBoot", confidence=0.85,
+            ))
+    return out
+
+
+@rule(
+    "DE-KRN-003", "HVCI (Memory Integrity) or Vulnerable Driver Blocklist disabled",
+    "driver", 2.5, 0.8,
+    what="Hypervisor-Protected Code Integrity (HVCI) or Microsoft Vulnerable Driver Blocklist is disabled.",
+    where="Win32_DeviceGuard / HKLM\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard & CI\\Config.",
+    evidence="Code Integrity / DeviceGuard telemetry evidence.",
+    risk="Low posture signal alone (gaming PCs/emulators sometimes turn HVCI off), but enables BYOVD attacks.",
+)
+def hvci_or_blocklist_disabled(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "code_integrity_hvci_elam":
+            continue
+        hvci = ev.data.get("hvci_running")
+        blk = ev.data.get("vulnerable_driver_blocklist")
+        issues = []
+        if hvci is False:
+            issues.append("HVCI=off")
+        if blk is False:
+            issues.append("VulnerableDriverBlocklist=off")
+        if issues:
+            out.append(_mk(
+                f"Code Integrity posture: {', '.join(issues)}",
+                f"DeviceGuard/CI status: {', '.join(issues)}, ELAM={ev.data.get('elam_drivers')}.",
+                "CodeIntegrityPosture", [ev.id], location="DeviceGuard\\HVCI", confidence=0.8,
+            ))
+    return out
+
+
+@rule(
+    "DE-KRN-004", "BYOVD vulnerable kernel driver or memory-mapping driver detected",
+    "driver", 9.5, 0.92,
+    what="A documented BYOVD vulnerable driver (e.g. iqvw64e/RTCore64/WinRing0/dbutil) or non-Microsoft .sys importing MmMapIoSpace/MmCopyVirtualMemory is present.",
+    where="Driver inventory + static .sys PE imports + BYOVD catalog.",
+    evidence="Driver evidence + static PE/SHA-256 inspection.",
+    risk="Critical: BYOVD drivers grant arbitrary Ring-0 physical/virtual memory read-write to bypass anti-cheat.",
+)
+def byovd_vulnerable_driver(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    by_name, by_hash = load_byovd_catalog()
+    seen = set()
+
+    for drv in snap.drivers:
+        d = drv.data
+        ipath = d.get("image_path") or ""
+        name = ntpath.basename(ipath or d.get("name") or "").lower()
+        if name and not name.endswith(".sys") and ipath.lower().endswith(".sys"):
+            name = ntpath.basename(ipath.lower())
+        sha = (d.get("sha256") or "").lower()
+        pe = snap.pe_files.get(ipath.lower(), {})
+        krn_apis = pe.get("kernel_apis") or []
+        pub = (d.get("publisher") or "").lower()
+        cat_hit = by_name.get(name) or (by_hash.get(sha) if sha else None)
+        non_ms_raw_mem = (
+            ipath.lower().endswith(".sys")
+            and "microsoft" not in pub
+            and bool(set(krn_apis) & {"MmMapIoSpace", "MmMapIoSpaceEx", "MmCopyVirtualMemory", "ZwMapViewOfSection", "KeStackAttachProcess"})
+        )
+        if not cat_hit and not non_ms_raw_mem:
+            continue
+        key = (ipath or name).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        reason = f"BYOVD catalog match ({cat_hit.get('family')}: {cat_hit.get('risk')})" if cat_hit else f"non-Microsoft driver imports {', '.join(krn_apis[:4])}"
+        ev_ids = [drv.id] + _sig_evidence_ids(snap, ipath)
+        out.append(_mk(
+            f"BYOVD / raw-memory kernel driver: {name or d.get('name')}",
+            f"'{ipath}' ({reason}, state={d.get('state')}).",
+            ipath or name, ev_ids, location=ipath or name,
+            confidence=0.95 if cat_hit else 0.85,
+        ))
+    return out
+
+
+@rule(
+    "DE-KRN-005", "Cross-view kernel rootkit or hidden module/process anomaly",
+    "driver", 9.5, 0.9,
+    what="Kernel module or running process differs between OS views (EnumDeviceDrivers/Registry vs Win32_SystemDriver, Toolhelp32 vs Win32_Process, or loaded driver missing on disk).",
+    where="Cross-view kernel module & process comparison.",
+    evidence="CrossView EnumDeviceDrivers / RegistryServices / Toolhelp32 evidence.",
+    risk="Critical: discrepancy between kernel/registry/WMI/disk views is the hallmark of rootkits and manually mapped drivers.",
+)
+def cross_view_rootkit(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for drv in snap.drivers:
+        d = drv.data
+        hidden = bool(d.get("cross_view_hidden_wmi"))
+        missing_disk = d.get("exists_on_disk") is False and d.get("state") == "RUNNING"
+        if not hidden and not missing_disk:
+            continue
+        ipath = d.get("image_path") or d.get("name") or ""
+        key = ipath.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        why = []
+        if hidden:
+            why.append("hidden from Win32_SystemDriver")
+        if missing_disk:
+            why.append("loaded in kernel memory but .sys missing on disk")
+        out.append(_mk(
+            f"Cross-view kernel anomaly: {d.get('name')}",
+            f"'{ipath}' ({'; '.join(why)}, source={drv.source}).",
+            ipath, [drv.id] + _sig_evidence_ids(snap, ipath), location=ipath, confidence=0.9,
+        ))
+    for ev in snap.defender:
+        if ev.data.get("component") == "cross_view_process":
+            out.append(_mk(
+                f"Hidden/unlinked process anomaly: {ev.data.get('name')} (pid {ev.data.get('pid')})",
+                ev.data.get("reason") or "Process visible in Toolhelp32 snapshot but missing from Win32_Process.",
+                ev.data.get("name") or str(ev.data.get("pid")), [ev.id],
+                location=f"pid:{ev.data.get('pid')}", confidence=0.92,
+            ))
+    return out
+
+
+@rule(
+    "DE-KRN-006", "Kernel persistence: non-standard driver path or ServiceDll hijack",
+    "persistence", 7.5, 0.8,
+    what="A Boot/System/Auto driver resides outside System32\\drivers or a svchost ServiceDll points outside System32.",
+    where="HKLM\\SYSTEM\\CurrentControlSet\\Services.",
+    evidence="Driver/Registry persistence evidence + Authenticode status.",
+    risk="High: unauthorized boot-time persistence or ServiceDll injection.",
+)
+def kernel_persistence_anomaly(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for drv in snap.drivers:
+        d = drv.data
+        ipath = d.get("image_path") or ""
+        low = ipath.lower()
+        if not ipath or "\\system32\\drivers\\" in low or "\\syswow64\\drivers\\" in low:
+            continue
+        if low.startswith("c:\\windows\\system32\\driverstore\\"):
+            continue
+        if d.get("signed") is True and "microsoft" in (d.get("publisher") or "").lower():
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        if d.get("start") in ("BOOT", "SYSTEM", "AUTO", "Boot", "System", "Auto") or _in_writable_shared(low) or _in_user_drop_dir(low):
+            out.append(_mk(
+                f"Non-standard kernel driver path ({d.get('start')}): {d.get('name')}",
+                f"Driver '{d.get('name')}' points to '{ipath}' outside System32\\drivers.",
+                ipath, [drv.id] + _sig_evidence_ids(snap, ipath), location=ipath, confidence=0.82,
+                publisher=d.get("publisher") or "",
+            ))
+    for reg in snap.persistence:
+        if reg.data.get("category") == "service_dll":
+            dll = reg.data.get("data") or ""
+            out.append(_mk(
+                f"Non-System32 ServiceDll: {reg.data.get('service')}",
+                f"Service '{reg.data.get('service')}' loads ServiceDll '{dll}'.",
+                dll, [reg.id] + _sig_evidence_ids(snap, dll), location=reg.data.get("key") or dll, confidence=0.85,
+            ))
+    return out
+
+
+@rule(
+    "DE-KRN-007", "Kernel driver load or Code Integrity enforcement telemetry event",
+    "telemetry", 8.0, 0.85,
+    what="Sysmon EID 6 logged an unsigned driver load, CodeIntegrity logged a blocked/failed driver (3033/3034/3076/3077), or System 7045 installed a staged service/driver.",
+    where="Sysmon/Operational, CodeIntegrity/Operational, System EVTX.",
+    evidence="Windows EVTX kernel/driver load event record.",
+    risk="High: direct kernel driver load or block evidence even if driver later unloaded.",
+)
+def kernel_load_telemetry(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.events:
+        ch = (ev.data.get("channel") or "").lower()
+        eid = ev.data.get("event_id")
+        fields = ev.data.get("fields") or {}
+        if "sysmon" in ch and eid == 6:
+            if str(fields.get("Signed", "")).lower() == "false":
+                img = fields.get("ImageLoaded") or "unknown.sys"
+                out.append(_mk(
+                    f"Sysmon EID 6: Unsigned driver loaded ({ntpath.basename(img)})",
+                    f"'{img}' SignatureStatus={fields.get('SignatureStatus')}.",
+                    img, [ev.id], location=img, confidence=0.9,
+                ))
+        elif "codeintegrity" in ch and eid in (3033, 3034, 3076, 3077):
+            fp = fields.get("FilePath") or fields.get("FileName") or (ev.data.get("message") or "")[:160]
+            out.append(_mk(
+                f"Code Integrity violation (EID {eid})",
+                f"CodeIntegrity flagged '{fp}'.",
+                str(fp), [ev.id], location=str(fp), confidence=0.88,
+            ))
+        elif ch == "system" and eid == 7045:
+            msg = ev.data.get("message") or ""
+            img = fields.get("ImagePath") or fields.get("ServiceFileName") or ""
+            target = img or msg
+            if _in_writable_shared(target) or _in_user_drop_dir(target):
+                out.append(_mk(
+                    "System EID 7045: Service/driver installed from staging path",
+                    msg[:300],
+                    img or "Service7045", [ev.id], location=img or "System#7045", confidence=0.85,
+                ))
+    return out
+
+
+# ==========================================================================
 # Offline / forensic artifact corroboration
 # ==========================================================================
 
@@ -1148,7 +1419,7 @@ def forensic_deleted_or_cheat_trace(snap: HostSnapshot, policy: Policy) -> List[
         if akind not in exec_artifacts:
             continue
         apath = art.data.get("path") or art.data.get("command") or ""
-        exe = art.data.get("executable") or os.path.basename(apath)
+        exe = art.data.get("executable") or ntpath.basename(apath)
         exists = art.data.get("exists_on_disk")
         key = f"{akind}:{(apath or exe).lower()}"
         if not (apath or exe) or key in seen:

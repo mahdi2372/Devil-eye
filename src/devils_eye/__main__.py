@@ -82,6 +82,64 @@ def cmd_selftest(args) -> int:
     return 0 if not (report["changed"] or report["removed"]) else 1
 
 
+def cmd_offline(args) -> int:
+    from pathlib import Path
+    from .pipeline.orchestrator import Orchestrator
+
+    orch = Orchestrator(policy=_load_policy(args))
+    session = orch.run(mode="offline", offline_root=Path(args.root))
+    v = session.verdict
+    print(f"\n{APP_NAME} v{__version__} — offline scan {session.scan_id} ({args.root})")
+    print(f"VERDICT: {v.level}  score={v.score:.1f}/100  evidence={session.evidence_count}")
+    for path in session.report_paths:
+        print("report:", path)
+    if args.json_out:
+        with open(args.json_out, "w", encoding="utf-8") as fh:
+            json.dump(session.to_dict(), fh, indent=2, default=str)
+    return 0
+
+
+def cmd_export(args) -> int:
+    from pathlib import Path
+    from .evidence.store import EvidenceStore
+    from .reporting.exporter import export_forensic_bundle
+
+    ws = default_workspace()
+    store = EvidenceStore(ws / "evidence.db")
+    scans = store.query("SELECT id FROM scans ORDER BY started DESC LIMIT 1") if not args.scan_id else [{"id": args.scan_id}]
+    if not scans:
+        print("No scans found in EvidenceStore.")
+        return 1
+    sid = scans[0]["id"]
+    out_dir = Path(args.out_dir) if args.out_dir else (ws / "exports")
+    rjson = ws / "reports" / f"report-{sid}.json"
+    rhtml = ws / "reports" / f"report-{sid}.html"
+    if not rjson.exists() or not rhtml.exists():
+        print(f"Missing report files for scan {sid}")
+        return 1
+    zip_path = export_forensic_bundle(sid, rjson, rhtml, store, out_dir)
+    print("exported:", zip_path)
+    return 0
+
+
+def cmd_verify_bundle(args) -> int:
+    from pathlib import Path
+    from .reporting.exporter import verify_forensic_bundle
+
+    res = verify_forensic_bundle(Path(args.bundle))
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("valid") else 1
+
+
+def cmd_verify_db(args) -> int:
+    from .evidence.store import EvidenceStore
+
+    store = EvidenceStore(default_workspace() / "evidence.db")
+    res = store.verify_integrity_chain()
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("valid") else 1
+
+
 def cmd_oneclick() -> int:
     """Double-click experience: full scan, report, then dashboard + browser.
 
@@ -171,6 +229,23 @@ def main(argv=None) -> int:
 
     p_self = sub.add_parser("selftest", help="self-integrity check")
     p_self.set_defaults(func=cmd_selftest)
+
+    p_off = sub.add_parser("offline", parents=[common], help="offline forensic scan of mounted Windows root")
+    p_off.add_argument("--root", required=True, help="path to mounted Windows root (e.g. E:\\ or /mnt/win)")
+    p_off.add_argument("--json-out", type=str, default=None)
+    p_off.set_defaults(func=cmd_offline)
+
+    p_exp = sub.add_parser("export", help="export tamper-evident forensic ZIP bundle")
+    p_exp.add_argument("--scan-id", default=None)
+    p_exp.add_argument("--out-dir", default=None)
+    p_exp.set_defaults(func=cmd_export)
+
+    p_ver = sub.add_parser("verify-bundle", help="verify SHA-256 manifest of an exported forensic bundle")
+    p_ver.add_argument("bundle", help="path to DevilsEye-Forensic-*.zip")
+    p_ver.set_defaults(func=cmd_verify_bundle)
+
+    p_vdb = sub.add_parser("verify-db", help="verify tamper-evident hash chain in evidence.db")
+    p_vdb.set_defaults(func=cmd_verify_db)
 
     args = parser.parse_args(argv)
     import logging

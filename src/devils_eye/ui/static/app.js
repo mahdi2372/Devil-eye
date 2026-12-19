@@ -185,6 +185,7 @@ async function refresh() {
         .map((f) => `<tr><td>${esc(f.source)}</td><td>${esc(f.item)}</td><td>${esc(f.detail)}</td><td>${esc(f.on_disk)}</td></tr>`)
         .join("") || `<tr><td colspan="4" class="hint">no forensic traces recorded</td></tr>`;
       renderForensicReport(rep);
+      renderKernelPanel(rep);
     }
   } catch (_) { /* report not ready yet */ }
   $("#report-list").textContent = (st.latest.report_paths || []).join("\n");
@@ -226,6 +227,28 @@ function renderForensicReport(rep) {
   $("#tbl-fw tbody").innerHTML = (rep.firewall_rules || [])
     .map((f) => `<tr><td>${esc(f.action)}</td><td>${esc(f.dir)}</td><td>${esc(f.name)}</td><td>${esc(f.path)}</td><td>${esc(f.on_disk)}</td></tr>`)
     .join("") || `<tr><td colspan="5" class="hint">no non-OS firewall rules recorded</td></tr>`;
+}
+
+function renderKernelPanel(rep) {
+  const kp = rep.kernel_posture || {};
+  const chain = kp.tamper_chain || {};
+  $("#kernel-posture").textContent = [
+    `Firmware / Secure Boot:  ${kp.firmware_type || "unavailable"} | SecureBoot=${kp.secure_boot_enabled ?? "unavailable"}`,
+    `TPM:                     ${JSON.stringify(kp.tpm || {})}`,
+    `UEFI Chain Sizes:        ${JSON.stringify(kp.uefi_chain_sizes || {})}`,
+    `BCD Boot Config:         testsigning=${kp.testsigning ?? "n/a"}, nointegritychecks=${kp.nointegritychecks ?? "n/a"}, debug=${kp.debug ?? "n/a"}, nx=${kp.nx ?? "n/a"}`,
+    `Code Integrity / HVCI:   VBS=${kp.vbs_running ?? "n/a"}, HVCI=${kp.hvci_running ?? "n/a"}, VulnerableDriverBlocklist=${kp.vulnerable_driver_blocklist ?? "n/a"}`,
+    `ELAM Drivers / Policy:   ${(kp.elam_drivers || []).join(", ") || "none"} (policy=${kp.elam_policy ?? "n/a"})`,
+    `Tamper-Evident Chain:    valid=${chain.valid ?? "n/a"} (${chain.total_entries ?? 0} entries, head=${(chain.chain_head || "").slice(0, 16)}...)`,
+  ].join("\n");
+
+  $("#tbl-kernel-drivers tbody").innerHTML = (rep.drivers || [])
+    .map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.path)}</td><td>${esc(d.start)}</td><td>${esc(d.state)}</td><td>${esc(d.signature)}</td><td>${esc(d.publisher || "—")}</td><td>${d.cross_view_hidden ? "⚠ YES" : "No"}</td></tr>`)
+    .join("") || `<tr><td colspan="7" class="hint">no drivers captured</td></tr>`;
+
+  $("#tbl-minifilters tbody").innerHTML = (rep.minifilters || [])
+    .map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.altitude)}</td><td>${esc(m.instances)}</td><td>${esc(m.frame)}</td></tr>`)
+    .join("") || `<tr><td colspan="4" class="hint">no minifilters captured</td></tr>`;
 }
 
 function renderTimeline() {

@@ -64,12 +64,22 @@ class ScoringEngine:
             if group:
                 group.score = sum(per_subject[key])
             scored.append(ind)
+        severe_kernel_subjects = {
+            (i.subject_key or i.process_path.lower() or "(host)")
+            for i in scored
+            if i.category in ("driver", "telemetry") and i.severity >= 8.0 and i.allowlist_dampening >= 0.9
+        }
         for key, parts in per_subject.items():
             result.subject_scores[key] = round(min(100.0, sum(parts)), 2)
         if result.subject_scores:
             top_key = max(result.subject_scores, key=result.subject_scores.__getitem__)
             top = result.subject_scores[top_key]
-            others = sum(v for k, v in result.subject_scores.items() if k != top_key)
-            result.global_score = round(min(100.0, top + 0.15 * others), 2)
+            others = 0.0
+            for k, v in result.subject_scores.items():
+                if k == top_key:
+                    continue
+                mult = 0.50 if (len(severe_kernel_subjects) >= 2 and k in severe_kernel_subjects) else 0.15
+                others += mult * v
+            result.global_score = round(min(100.0, top + others), 2)
         result.top_indicators = sorted(scored, key=lambda i: i.risk_contribution, reverse=True)[:8]
         return result

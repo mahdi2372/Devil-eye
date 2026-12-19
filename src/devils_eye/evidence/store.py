@@ -11,6 +11,7 @@ serialised through a lock.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -47,9 +48,14 @@ CREATE TABLE IF NOT EXISTS verdicts(
   scan_id TEXT PRIMARY KEY, level TEXT, score REAL, confidence REAL,
   coverage REAL, rationale_json TEXT, subject_scores_json TEXT, ts REAL
 );
+CREATE TABLE IF NOT EXISTS forensic_log(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, scan_id TEXT, ts REAL,
+  event_type TEXT, payload_json TEXT, prev_hash TEXT, entry_hash TEXT
+);
 CREATE INDEX IF NOT EXISTS idx_evidence_scan ON evidence(scan_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_subject ON evidence(scan_id, process_path);
 CREATE INDEX IF NOT EXISTS idx_indicators_scan ON indicators(scan_id);
+CREATE INDEX IF NOT EXISTS idx_forensic_log_scan ON forensic_log(scan_id);
 """
 
 
@@ -71,11 +77,13 @@ class EvidenceStore:
                 (scan_id, mode, time.time(), policy_json),
             )
             self.conn.commit()
+            self.append_chain_event(scan_id, "scan_begin", {"mode": mode})
 
     def finish_scan(self, scan_id: str, notes: str = "") -> None:
         with self._lock:
             self.conn.execute("UPDATE scans SET finished=?, notes=? WHERE id=?", (time.time(), notes, scan_id))
             self.conn.commit()
+            self.append_chain_event(scan_id, "scan_finish", {"notes": notes})
 
     # ------------------------------------------------------------------
     def add_evidence(self, scan_id: str, evidences: List[Evidence]) -> None:
@@ -89,6 +97,7 @@ class EvidenceStore:
                 "INSERT OR IGNORE INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows
             )
             self.conn.commit()
+            self.append_chain_event(scan_id, "evidence_committed", {"count": len(rows)})
 
     def add_indicators(self, scan_id: str, indicators: List[Indicator]) -> None:
         rows = [
@@ -104,6 +113,7 @@ class EvidenceStore:
                 "INSERT OR IGNORE INTO indicators VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows
             )
             self.conn.commit()
+            self.append_chain_event(scan_id, "indicators_committed", {"count": len(rows)})
 
     def add_availability(self, scan_id: str, rows: List[TelemetryAvailability]) -> None:
         with self._lock:
@@ -130,6 +140,51 @@ class EvidenceStore:
                  json.dumps(verdict.subject_scores), verdict.ts),
             )
             self.conn.commit()
+            self.append_chain_event(scan_id, "verdict_recorded", {
+                "level": verdict.level, "score": verdict.score, "coverage": verdict.telemetry_coverage,
+            })
+
+    # ------------------------------------------------------------------
+    # Tamper-evident SHA-256 hash chain logger
+    # ------------------------------------------------------------------
+    def append_chain_event(self, scan_id: str, event_type: str, payload: Dict[str, Any]) -> str:
+        with self._lock:
+            cur = self.conn.execute("SELECT entry_hash FROM forensic_log ORDER BY seq DESC LIMIT 1")
+            row = cur.fetchone()
+            prev_hash = row[0] if row else ("0" * 64)
+            ts = time.time()
+            payload_json = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+            body = f"{prev_hash}|{scan_id}|{ts:.6f}|{event_type}|{payload_json}".encode("utf-8")
+            entry_hash = hashlib.sha256(body).hexdigest()
+            self.conn.execute(
+                "INSERT INTO forensic_log(scan_id, ts, event_type, payload_json, prev_hash, entry_hash) "
+                "VALUES (?,?,?,?,?,?)",
+                (scan_id, ts, event_type, payload_json, prev_hash, entry_hash),
+            )
+            self.conn.commit()
+            return entry_hash
+
+    def verify_integrity_chain(self, scan_id: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock:
+            rows = self.query("SELECT * FROM forensic_log ORDER BY seq ASC")
+        prev = "0" * 64
+        broken = []
+        matched = 0
+        for row in rows:
+            body = f"{prev}|{row['scan_id']}|{row['ts']:.6f}|{row['event_type']}|{row['payload_json']}".encode("utf-8")
+            expected = hashlib.sha256(body).hexdigest()
+            if row["prev_hash"] != prev or row["entry_hash"] != expected:
+                broken.append(row["seq"])
+            if scan_id is None or row["scan_id"] == scan_id:
+                matched += 1
+            prev = row["entry_hash"]
+        return {
+            "valid": len(broken) == 0,
+            "total_entries": len(rows),
+            "scan_entries": matched,
+            "chain_head": prev,
+            "broken_seqs": broken,
+        }
 
     # ------------------------------------------------------------------
     def query(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:

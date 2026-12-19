@@ -16,6 +16,7 @@ from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
 from .helpers import expand_windows_path, hash_file, is_self_meipass, is_self_process, powershell_json, ps_quote
+from .kernel_boot import load_byovd_catalog
 from .pe_inspect import inspect_pe
 
 TRUSTED_OS_PREFIXES = (
@@ -66,6 +67,7 @@ class SignatureCollector(Collector):
                 status_by_path[(row.get("Path") or "").lower()] = row
 
         do_pe = bool(ctx.policy.get("pe_inspection", True))
+        byovd_names, _byovd_hashes = load_byovd_catalog()
         pe_cache: Dict[str, dict] = {}
         for p in paths:
             low = p.lower()
@@ -84,9 +86,12 @@ class SignatureCollector(Collector):
             pe_info: dict = {}
             in_os = low.startswith(TRUSTED_OS_PREFIXES)
             is_self = is_self_meipass(p) or is_self_process(path=p)
-            # Run static PE analysis on unsigned/invalid binaries or non-OS binaries (skipping self)
-            if do_pe and exists and not is_self and (not chain_valid or not in_os):
-                pe_info = inspect_pe(p, scan_strings=(not chain_valid))
+            is_sys = low.endswith(".sys")
+            is_ms_pub = "microsoft" in publisher.lower()
+            is_byovd_name = Path(low).name in byovd_names
+            # Inspect unsigned/invalid, non-OS, BYOVD-named, or non-Microsoft kernel .sys drivers
+            if do_pe and exists and not is_self and (not chain_valid or not in_os or (is_sys and not is_ms_pub) or is_byovd_name):
+                pe_info = inspect_pe(p, scan_strings=(not chain_valid or is_sys))
                 pe_cache[low] = pe_info
             ev = Evidence(
                 kind="signature",
@@ -128,5 +133,9 @@ class SignatureCollector(Collector):
         for ov in ctx.shared.get("overlays") or []:
             p = expand_windows_path(ov.get("process_path") or "")
             if p:
+                seen.setdefault(p)
+        for ep in ctx.shared.get("extra_binary_paths") or []:
+            p = expand_windows_path(ep)
+            if p and not is_self_meipass(p):
                 seen.setdefault(p)
         return list(seen)
