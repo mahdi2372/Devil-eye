@@ -3,10 +3,14 @@
 **Devil's Eye** is a defensive, transparent, evidence-driven endpoint integrity
 monitoring and anti-cheat analysis platform for Windows.
 
-It watches a protected game/application while it runs and correlates many weak
-signals — process ancestry, loaded modules, code signatures, memory-region
-metadata, persistence locations, and Windows security telemetry — into a single
-explainable risk verdict.
+It watches a protected game or Free Fire Android emulator (`HD-Player.exe`,
+`dnplayer.exe`, `MEmu.exe`, `Nox.exe`, `AndroidEmulatorEn.exe`, `MuMuPlayer.exe`)
+while it runs and correlates many weak signals — process ancestry, loaded
+3rd-party/proxy DLLs, code signatures, static PE traits (packers/imports/cheat
+strings/masquerades), memory-region metadata, overlay windows, persistence
+locations, forensic execution traces (Prefetch/BAM/UserAssist), Defender
+exclusions, and Windows security telemetry — into a single explainable risk
+verdict.
 
 > **Design posture (non-negotiable):** Devil's Eye is a *detection and integrity
 > verification* tool. It contains **no** process injection, **no** telemetry
@@ -88,17 +92,17 @@ python -m devils_eye serve --port 8080
 
 ## Building the Windows EXE
 
-[![Build Windows EXE](https://github.com/autoupdate237/Rat/actions/workflows/build-windows-exe.yml/badge.svg)](https://github.com/autoupdate237/Rat/actions/workflows/build-windows-exe.yml)
+[![Build Windows EXE](https://github.com/mahdi2372/Devil-eye/actions/workflows/build-windows-exe.yml/badge.svg)](https://github.com/mahdi2372/Devil-eye/actions/workflows/build-windows-exe.yml)
 
 **Just want the EXE?** Download it from the
-[Releases page](https://github.com/autoupdate237/Rat/releases) — double-click
+[Releases page](https://github.com/mahdi2372/Devil-eye/releases) — double-click
 `DevilsEye-<version>-win64.exe` and the full one-click workflow starts
 (inspection → verdict → report → dashboard in your browser).
 
 Every push builds `DevilsEye.exe` automatically on a real `windows-latest`
 runner (tests → build → smoke-test → upload), and every `v*` tag publishes a
 GitHub Release with the EXE + onedir zip + SHA-256. Download artifacts from the
-[Actions tab](https://github.com/autoupdate237/Rat/actions/workflows/build-windows-exe.yml),
+[Actions tab](https://github.com/mahdi2372/Devil-eye/actions/workflows/build-windows-exe.yml),
 or build it yourself:
 
 PyInstaller cannot cross-compile, so local builds need **Windows**:

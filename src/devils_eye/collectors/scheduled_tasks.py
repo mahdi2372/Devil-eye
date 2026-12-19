@@ -23,10 +23,10 @@ class ScheduledTaskCollector(Collector):
         if not is_windows():
             return r
         rows = powershell_json(
-            "Get-ScheduledTask | Select-Object TaskName,TaskPath,Author,State,"
+            "Get-ScheduledTask | Select-Object TaskName,TaskPath,Author,"
+            "@{n='State';e={$_.State.ToString()}},"
             "@{n='Actions';e={($_.Actions | ForEach-Object { $_.Execute + ' ' + $_.Arguments }) -join '; '}},"
-            "@{n='Triggers';e={($_.Triggers | ForEach-Object { $_.CimClass.CimClassName }) -join '; '}} | "
-            "ConvertTo-Json -Depth 4",
+            "@{n='Triggers';e={($_.Triggers | ForEach-Object { $_.CimClass.CimClassName }) -join '; '}}",
             timeout=90,
         )
         if rows is None:

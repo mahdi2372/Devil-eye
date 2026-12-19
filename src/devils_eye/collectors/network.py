@@ -25,7 +25,7 @@ class NetworkCollector(Collector):
             return r
         rows = powershell_json(
             "Get-NetTCPConnection | Select-Object LocalAddress,LocalPort,RemoteAddress,"
-            "RemotePort,State,OwningProcess | ConvertTo-Json -Depth 4",
+            "RemotePort,@{n='State';e={$_.State.ToString().ToUpperInvariant()}},OwningProcess",
             timeout=45,
         )
         if rows is not None:
@@ -45,7 +45,7 @@ class NetworkCollector(Collector):
                             "process_path": proc.get("path") or "",
                             "local": f"{row.get('LocalAddress')}:{row.get('LocalPort')}",
                             "remote": f"{row.get('RemoteAddress')}:{row.get('RemotePort')}",
-                            "state": row.get("State") or "",
+                            "state": str(row.get("State") or "").upper(),
                             "protocol": "TCP",
                         },
                     )

@@ -16,7 +16,7 @@ from typing import List, Optional
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import powershell_json
+from .helpers import expand_windows_path, powershell_json
 
 
 class ProcessCollector(Collector):
@@ -42,27 +42,29 @@ class ProcessCollector(Collector):
             return r
         by_pid = {p["pid"]: p for p in procs}
         for p in procs:
+            path = expand_windows_path(p.get("path") or "")
+            p["path"] = path
             parent = by_pid.get(p.get("ppid") or 0) or {}
             ev = Evidence(
                 kind="process",
                 source="Win32_Process",
                 collector=self.name,
                 pid=p["pid"],
-                process_path=p.get("path") or p.get("name") or "",
+                process_path=path or p.get("name") or "",
                 user=p.get("user") or "",
                 data={
                     "pid": p["pid"],
                     "ppid": p.get("ppid"),
                     "name": p.get("name") or "",
-                    "path": p.get("path") or "",
+                    "path": path,
                     "cmdline": p.get("cmdline") or "",
                     "user": p.get("user") or "",
                     "integrity_level": p.get("integrity_level") or "",
                     "session": p.get("session"),
                     "created": p.get("created"),
                     "exited": None,
-                    "parent_path": parent.get("path") or "",
-                    # signature fields filled later by SignatureCollector
+                    "parent_path": expand_windows_path(parent.get("path") or ""),
+                    # signature/PE fields filled later by SignatureCollector
                     "sha256": "", "signed": None, "publisher": "",
                     "signature_status": "",
                 },
@@ -100,7 +102,7 @@ class ProcessCollector(Collector):
     def _via_powershell(self) -> Optional[List[dict]]:
         script = (
             "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,"
-            "ExecutablePath,CommandLine,CreationDate | ConvertTo-Json -Depth 4"
+            "ExecutablePath,CommandLine,CreationDate"
         )
         rows = powershell_json(script, timeout=60)
         if rows is None:

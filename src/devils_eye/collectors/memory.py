@@ -1,11 +1,10 @@
-"""Memory-region metadata collector — strictly READ-ONLY.
+"""Memory-region and thread start-address collector — strictly READ-ONLY.
 
-We only *query* virtual memory descriptors of protected processes
-(VirtualQueryEx) and classify regions:
+We only *query* virtual memory descriptors and thread start addresses of
+protected processes (VirtualQueryEx + NtQueryInformationThread):
 
 * MEM_PRIVATE + PAGE_EXECUTE_*      → shellcode/JIT-injection candidate
-* image-backed executable regions   → normal
-* thread start addresses outside any module (when obtainable) → injected thread
+* thread start address outside any mapped module → injected-thread candidate
 
 Devil's Eye never writes to another process, never allocates remotely, and
 never opens handles with write access. ``PolicyViolation`` guards that.
@@ -14,17 +13,21 @@ never opens handles with write access. ``PolicyViolation`` guards that.
 from __future__ import annotations
 
 import ctypes
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from ..core.errors import PolicyViolation
 from ..core.models import CollectorResult, Evidence, TelemetryAvailability
-from ..core.platform_info import is_windows
+from ..core.platform_info import is_windows, python_bits
 from .base import Collector, PipelineContext
 
 # Allowed handle rights: query + read only. Anything else is a policy bug.
 PROCESS_QUERY_LIMITED = 0x1000
 PROCESS_VM_READ = 0x0010
 ALLOWED_ACCESS = PROCESS_QUERY_LIMITED | PROCESS_VM_READ
+THREAD_QUERY_LIMITED = 0x0800
+THREAD_QUERY_INFO = 0x0040
+TH32CS_SNAPTHREAD = 0x00000004
+THREAD_QUERY_WIN32_START_ADDR = 9
 
 MEM_IMAGE = 0x1000000
 MEM_PRIVATE = 0x20000
@@ -33,7 +36,7 @@ EXECUTABLE_PROTECTIONS = {
     0x04,  # PAGE_EXECUTE_READ
     0x08,  # PAGE_EXECUTE_READWRITE
     0x10,  # PAGE_EXECUTE_WRITECOPY
-    0x40,  # PAGE_EXECUTE_READWRITE + GUARD
+    0x40,  # PAGE_EXECUTE_READWRITE
 }
 PROT_NAMES = {
     0x01: "PAGE_NOACCESS", 0x02: "PAGE_READONLY", 0x04: "PAGE_READWRITE",
@@ -44,7 +47,7 @@ PROT_NAMES = {
 
 class MemoryCollector(Collector):
     name = "memory"
-    description = "Read-only VAD/metadata inspection of protected processes"
+    description = "Read-only VAD/thread metadata inspection of protected processes"
     weight = 1.2
     sources = [
         "Virtual Address Descriptor (VirtualQueryEx)",
@@ -64,21 +67,48 @@ class MemoryCollector(Collector):
             return r
         targets = [p for p in ctx.shared.get("processes") or []
                    if ctx.policy.is_protected_name(p.get("name") or "")]
+        modules_by_pid: Dict[int, List[Tuple[int, int, str]]] = {}
+        for mod in ctx.shared.get("modules") or []:
+            pid = mod.get("pid")
+            base_s = str(mod.get("base") or "")
+            size = int(mod.get("size") or 0)
+            if pid and base_s and size > 0:
+                try:
+                    base = int(base_s, 16) if base_s.lower().startswith("0x") else int(base_s)
+                    modules_by_pid.setdefault(int(pid), []).append((base, base + size, mod.get("module_path") or ""))
+                except ValueError:
+                    pass
+
         for proc in targets:
-            regions = self._scan_process(int(proc["pid"]))
+            pid = int(proc["pid"])
+            regions = self._scan_process(pid)
             if regions is None:
-                r.errors.append(f"memory scan denied for pid {proc['pid']}")
-                continue
-            for region in regions:
-                region.update({"pid": proc["pid"], "process_path": proc.get("path") or ""})
-                r.evidences.append(
-                    Evidence(
-                        kind="memory", source="VirtualQueryEx", collector=self.name,
-                        pid=proc["pid"], process_path=proc.get("path") or "", data=region,
+                r.errors.append(f"memory scan denied for pid {pid}")
+            else:
+                for region in regions:
+                    region.update({"pid": pid, "process_path": proc.get("path") or ""})
+                    r.evidences.append(
+                        Evidence(
+                            kind="memory", source="VirtualQueryEx", collector=self.name,
+                            pid=pid, process_path=proc.get("path") or "", data=region,
+                        )
                     )
-                )
-        ctx.shared["memory"] = [e.data for e in r.evidences]
-        r.metrics = {"targets": len(targets), "regions_flagged": sum(1 for e in r.evidences if e.data.get("suspicious"))}
+            mod_ranges = modules_by_pid.get(pid)
+            if mod_ranges:
+                for thr in self._scan_threads(pid, mod_ranges):
+                    thr.update({"pid": pid, "process_path": proc.get("path") or ""})
+                    r.evidences.append(
+                        Evidence(
+                            kind="thread", source="NtQueryInformationThread", collector=self.name,
+                            pid=pid, process_path=proc.get("path") or "", data=thr,
+                        )
+                    )
+        ctx.shared["memory"] = [e.data for e in r.evidences if e.kind == "memory"]
+        r.metrics = {
+            "targets": len(targets),
+            "regions_flagged": sum(1 for e in r.evidences if e.kind == "memory" and e.data.get("suspicious")),
+            "threads_unbacked": sum(1 for e in r.evidences if e.kind == "thread" and e.data.get("backed_by_image") is False),
+        }
         return r
 
     # ------------------------------------------------------------------
@@ -109,7 +139,7 @@ class MemoryCollector(Collector):
             mbi = MEMORY_BASIC_INFORMATION()
             regions: List[Dict] = []
             address = 0
-            max_address = 0x7FFFFFFFFFFF if 64 else 0x7FFEFFFF  # type: ignore[name-defined]
+            max_address = 0x7FFFFFFEFFFF if python_bits() == 64 else 0x7FFEFFFF
             flagged = 0
             while address < max_address:
                 ret = kernel32.VirtualQueryEx(handle, ctypes.c_void_p(address),
@@ -136,7 +166,70 @@ class MemoryCollector(Collector):
                     )
                     if flagged >= 64:  # keep evidence volume sane
                         break
-                address += mbi.RegionSize or 0x1000
+                step = mbi.RegionSize or 0x1000
+                if step <= 0:
+                    break
+                address += step
             return regions
         finally:
             kernel32.CloseHandle(handle)
+
+    @staticmethod
+    def _scan_threads(pid: int, mod_ranges: List[Tuple[int, int, str]]) -> List[Dict]:
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            ntdll = ctypes.windll.ntdll  # type: ignore[attr-defined]
+        except AttributeError:
+            return []
+
+        class THREADENTRY32(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", ctypes.c_uint32),
+                ("cntUsage", ctypes.c_uint32),
+                ("th32ThreadID", ctypes.c_uint32),
+                ("th32OwnerProcessID", ctypes.c_uint32),
+                ("tpBasePri", ctypes.c_int32),
+                ("tpDeltaPri", ctypes.c_int32),
+                ("dwFlags", ctypes.c_uint32),
+            ]
+
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return []
+        threads: List[Dict] = []
+        try:
+            entry = THREADENTRY32()
+            entry.dwSize = ctypes.sizeof(THREADENTRY32)
+            ok = kernel32.Thread32First(snap, ctypes.byref(entry))
+            while ok:
+                if entry.th32OwnerProcessID == pid:
+                    th = kernel32.OpenThread(THREAD_QUERY_LIMITED, False, entry.th32ThreadID)
+                    if not th:
+                        th = kernel32.OpenThread(THREAD_QUERY_INFO, False, entry.th32ThreadID)
+                    if th:
+                        try:
+                            start_addr = ctypes.c_void_p(0)
+                            ret_len = ctypes.c_uint32(0)
+                            status = ntdll.NtQueryInformationThread(
+                                th, THREAD_QUERY_WIN32_START_ADDR,
+                                ctypes.byref(start_addr), ctypes.sizeof(start_addr),
+                                ctypes.byref(ret_len),
+                            )
+                            if status == 0 and start_addr.value:
+                                addr = int(start_addr.value)
+                                backing = next((m[2] for m in mod_ranges if m[0] <= addr < m[1]), "")
+                                threads.append(
+                                    {
+                                        "tid": int(entry.th32ThreadID),
+                                        "start_address": f"0x{addr:012X}",
+                                        "backed_by_image": bool(backing),
+                                        "backing_module": backing,
+                                        "note": "" if backing else "thread start outside mapped module",
+                                    }
+                                )
+                        finally:
+                            kernel32.CloseHandle(th)
+                ok = kernel32.Thread32Next(snap, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snap)
+        return threads

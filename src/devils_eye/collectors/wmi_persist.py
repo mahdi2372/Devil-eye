@@ -31,7 +31,7 @@ class WmiSubscriptionCollector(Collector):
         if not is_windows():
             return r
         for kind, script in QUERIES:
-            rows = powershell_json(f"{script} | ConvertTo-Json -Depth 4", timeout=45)
+            rows = powershell_json(script, timeout=45)
             if rows is None:
                 r.errors.append(f"WMI {kind} query failed")
                 continue

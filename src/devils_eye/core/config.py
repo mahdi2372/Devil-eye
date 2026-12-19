@@ -54,6 +54,23 @@ def default_workspace() -> Path:
 
 DEFAULT_POLICY: Dict[str, Any] = {
     "protected_processes": [
+        {"name": "hd-player.exe", "path": ""},
+        {"name": "hd-agent.exe", "path": ""},
+        {"name": "bstksvc.exe", "path": ""},
+        {"name": "dnplayer.exe", "path": ""},
+        {"name": "ldvboxheadless.exe", "path": ""},
+        {"name": "ld9boxheadless.exe", "path": ""},
+        {"name": "memu.exe", "path": ""},
+        {"name": "memuheadless.exe", "path": ""},
+        {"name": "nox.exe", "path": ""},
+        {"name": "noxvmhandle.exe", "path": ""},
+        {"name": "androidemulatoren.exe", "path": ""},
+        {"name": "androidemulatorex.exe", "path": ""},
+        {"name": "androidemulator.exe", "path": ""},
+        {"name": "aow_exe.exe", "path": ""},
+        {"name": "mumuplayer.exe", "path": ""},
+        {"name": "mumuvmmheadless.exe", "path": ""},
+        {"name": "nemuheadless.exe", "path": ""},
         {"name": "r5apex.exe", "path": ""},
         {"name": "game.exe", "path": ""},
     ],
@@ -75,6 +92,18 @@ DEFAULT_POLICY: Dict[str, Any] = {
         "Activision Publishing Inc",
         "Blizzard Entertainment, Inc.",
         "Discord Inc.",
+        "BlueStack Systems",
+        "Shanghai Changzhi",
+        "Microvirt",
+        "BigNox",
+        "Tencent",
+        "NetEase",
+        "Google LLC",
+        "OBS",
+        "Logitech",
+        "Razer",
+        "ASUSTeK",
+        "Micro-Star",
         "ESET, spol. s r.o.",
         "Kaspersky",
         "Bitdefender SRL",
@@ -114,12 +143,15 @@ DEFAULT_POLICY: Dict[str, Any] = {
         "service": 1.0,
         "scheduled_task": 1.0,
         "wmi": 1.0,
-        "file_integrity": 0.9,
-        "telemetry": 0.7,
+        "file_integrity": 0.95,
+        "telemetry": 0.75,
     },
     "etw_enabled": False,               # opt-in: creating trace sessions has side effects
     "memory_inspection": "protected",   # none | protected | all
-    "max_processes_deep": 40,           # modules/memory deep-scan budget
+    "pe_inspection": True,
+    "third_party_deep_scan": True,
+    "overlay_inspection": True,
+    "max_processes_deep": 50,           # modules/memory deep-scan budget
 }
 
 

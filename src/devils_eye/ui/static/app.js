@@ -166,13 +166,21 @@ async function refresh() {
     .map((r) => `<tr><td>${esc(r.time)}</td><td>${esc(r.scan)}</td><td>${esc(r.verdict)}</td><td>${esc(r.news)}</td></tr>`)
     .join("");
 
-  /* files/signatures panel reuses latest report JSON */
+  /* files/signatures/3rd-party/forensic panels reuse latest report JSON */
   try {
     const rep = await (await fetch("/api/report.json")).json().catch(() => null);
-    if (rep && rep.signatures) {
-      $("#tbl-sigs tbody").innerHTML = rep.signatures
-        .map((s) => `<tr><td>${esc(s.path)}</td><td>${esc(s.status)}</td><td>${esc(s.publisher)}</td><td>${s.chain_valid ? "✅" : "❌"}</td></tr>`)
-        .join("");
+    if (rep) {
+      if (rep.signatures) {
+        $("#tbl-sigs tbody").innerHTML = rep.signatures
+          .map((s) => `<tr><td>${esc(s.path)}</td><td>${esc(s.status)}</td><td>${esc(s.publisher)}</td><td>${s.chain_valid ? "✅" : "❌"}</td></tr>`)
+          .join("");
+      }
+      $("#tbl-thirdparty tbody").innerHTML = (rep.third_party_binaries || [])
+        .map((t) => `<tr><td>${esc(t.kind)}</td><td>${esc(t.name)}</td><td>${esc(t.path)}</td><td>${esc(t.status)}</td><td>${esc(t.pe_flags || "—")}</td><td><code>${esc((t.sha256 || "").slice(0, 12))}</code></td></tr>`)
+        .join("") || `<tr><td colspan="6" class="hint">no 3rd-party/unsigned binaries flagged</td></tr>`;
+      $("#tbl-forensic tbody").innerHTML = (rep.forensic_traces || [])
+        .map((f) => `<tr><td>${esc(f.source)}</td><td>${esc(f.item)}</td><td>${esc(f.detail)}</td><td>${esc(f.on_disk)}</td></tr>`)
+        .join("") || `<tr><td colspan="4" class="hint">no forensic traces recorded</td></tr>`;
     }
   } catch (_) { /* report not ready yet */ }
   $("#report-list").textContent = (st.latest.report_paths || []).join("\n");

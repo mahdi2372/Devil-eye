@@ -1,19 +1,23 @@
-"""Forensic artifact collector (offline-friendly).
+"""Forensic artifact collector (offline & post-execution friendly).
 
-Coverage tiers (see docs/reference/SOURCE_COVERAGE.csv):
-
-* **implemented** — Prefetch directory inventory + lightweight header parsing
-  (executable name, run count, last-run timestamp for the common 0x17/0x1A
-  formats), which answers 'was this binary executed and when'.
-* **metadata-only** — Amcache.hve, SYSTEM/SOFTWARE hives, RecentFileCache.bcf,
-  SRUDB.dat, ActivitiesCache.db: existence + timestamps recorded; deep binary
-  parsing is delegated to dedicated parsers in a later phase (clearly reported
-  so confidence is never overstated).
-* **read-only rule** — hives are NEVER modified; when locked, we note it.
+Captures read-only execution traces even if a Free Fire panel / 3rd-party tool
+was closed or deleted before the scan:
+* **Prefetch** (``C:\\Windows\\Prefetch/*.pf``), including Windows 10/11
+  ``MAM\\x04`` Xpress-Huffman decompression via ``ntdll.RtlDecompressBufferEx``.
+* **BAM / DAM** (Background Activity Moderator registry paths + last-run times).
+* **UserAssist** (ROT13-decoded GUI execution history under HKCU).
+* **Staging binary sweep** (recent `.exe`/`.dll` files sitting in Temp,
+  Downloads, Desktop, Public, or PyInstaller `_MEI*` dirs with SHA-256 + static
+  PE inspection).
+* **Hosts file entries** (non-default mappings).
+* **Metadata-only hives** (Amcache.hve, SRUDB.dat, etc.).
 """
 
 from __future__ import annotations
 
+import codecs
+import ctypes
+import glob
 import os
 import struct
 from pathlib import Path
@@ -22,6 +26,8 @@ from typing import Dict, List
 from ..core.models import CollectorResult, Evidence, TelemetryAvailability
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
+from .helpers import expand_windows_path, hash_file, powershell_json, ps_quote
+from .pe_inspect import inspect_pe
 
 WINDIR = os.environ.get("SystemRoot", r"C:\Windows")
 
@@ -37,13 +43,59 @@ METADATA_TARGETS = [
     ("Windows.edb", r"ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.edb"),
 ]
 
+try:
+    import winreg  # type: ignore
+except ImportError:  # pragma: no cover
+    winreg = None
+
+
+def _decompress_mam(raw: bytes) -> bytes | None:
+    """Decompress Windows 10/11 ``MAM\\x04`` Prefetch payload via ntdll."""
+    if len(raw) < 12 or raw[:4] != b"MAM\x04":
+        return None
+    uncompressed_size = struct.unpack_from("<I", raw, 4)[0]
+    if uncompressed_size == 0 or uncompressed_size > 16 * 1024 * 1024:
+        return None
+    try:
+        ntdll = ctypes.windll.ntdll  # type: ignore[attr-defined]
+    except AttributeError:
+        return None
+    # COMPRESSION_FORMAT_XPRESS_HUFF = 4
+    fmt = 4
+    ws_buf_size = ctypes.c_uint32(0)
+    ws_frag_size = ctypes.c_uint32(0)
+    status = ntdll.RtlGetCompressionWorkSpaceSize(
+        ctypes.c_uint16(fmt), ctypes.byref(ws_buf_size), ctypes.byref(ws_frag_size)
+    )
+    if status != 0:
+        return None
+    workspace = (ctypes.c_ubyte * max(1, ws_buf_size.value))()
+    src = raw[8:]
+    src_buf = (ctypes.c_ubyte * len(src)).from_buffer_copy(src)
+    dst_buf = (ctypes.c_ubyte * uncompressed_size)()
+    final_size = ctypes.c_uint32(0)
+    status = ntdll.RtlDecompressBufferEx(
+        ctypes.c_uint16(fmt),
+        dst_buf, uncompressed_size,
+        src_buf, len(src),
+        ctypes.byref(final_size),
+        workspace,
+    )
+    if status != 0:
+        return None
+    return bytes(dst_buf[:final_size.value])
+
 
 class ArtifactCollector(Collector):
     name = "artifacts"
-    description = "Prefetch + forensic artifact presence (execution evidence)"
+    description = "Prefetch, BAM, UserAssist, staged binary sweep, hosts & hives"
     weight = 0.8
     sources = [
         "Prefetch (C:\\Windows\\Prefetch)",
+        "BAM / DAM Execution History",
+        "UserAssist Execution History",
+        "Staging Directory Binary Sweep",
+        "Hosts File",
         "Amcache.hve",
         "RecentFileCache.bcf",
         "Registry hives (SYSTEM/SOFTWARE/SAM/SECURITY)",
@@ -57,6 +109,10 @@ class ArtifactCollector(Collector):
         if not is_windows():
             return r
         self._prefetch(r)
+        self._bam_dam(r)
+        self._userassist(r)
+        self._staged_binaries(r, ctx)
+        self._hosts(r)
         self._metadata_targets(r)
         r.metrics = {"artifacts": len(r.evidences)}
         return r
@@ -71,11 +127,11 @@ class ArtifactCollector(Collector):
             return
         count = 0
         try:
-            entries = sorted(pf_dir.glob("*.pf"))
+            entries = sorted(pf_dir.glob("*.pf"), key=lambda p: p.stat().st_mtime, reverse=True)
         except OSError:
             r.availability.append(TelemetryAvailability("Prefetch", False, "access denied", self.weight, "artifacts"))
             return
-        for entry in entries:
+        for entry in entries[:300]:
             parsed = self._parse_prefetch(entry)
             if parsed is None:
                 continue
@@ -93,30 +149,320 @@ class ArtifactCollector(Collector):
 
     @staticmethod
     def _parse_prefetch(path: Path) -> Dict | None:
-        """Minimal, tolerant parser: version 17/23/26/30 headers only."""
+        """Parse uncompressed (SCCA) and Windows 10/11 MAM\\x04 Prefetch files."""
         try:
-            with open(path, "rb") as fh:
-                header = fh.read(84)
-            if len(header) < 84 or header[4:8] not in (b"SCCA", b"MAM\x04"):
-                return None
-            version = struct.unpack("<I", header[0:4])[0]
-            name = header[16:46].split(b"\x00")[0].decode("utf-16le", "replace")
-            run_count = struct.unpack("<I", header[76:80])[0] if len(header) >= 80 else 0
-            result = {"executable": name, "run_count": run_count, "version": version, "file": str(path)}
-            if version in (23, 26):
-                with open(path, "rb") as fh:
-                    fh.seek(120)
-                    ts = fh.read(8)
-                if len(ts) == 8:
-                    result["last_run_filetime"] = struct.unpack("<Q", ts)[0]
-            return result
-        except (OSError, struct.error, UnicodeDecodeError):
+            raw = path.read_bytes()
+        except OSError:
+            return None
+        data = raw
+        if raw[:4] == b"MAM\x04":
+            decompressed = _decompress_mam(raw)
+            if decompressed is not None:
+                data = decompressed
+            else:
+                # Fallback: filename format <EXENAME>-<8HEX>.pf
+                stem = path.stem.rsplit("-", 1)[0]
+                return {
+                    "executable": stem,
+                    "run_count": 1,
+                    "version": 30,
+                    "file": str(path),
+                    "compressed": True,
+                }
+        if len(data) < 84 or data[4:8] != b"SCCA":
+            return None
+        try:
+            version = struct.unpack_from("<I", data, 0)[0]
+            name = data[16:76].decode("utf-16le", "replace").split("\x00", 1)[0].strip()
+            if not name:
+                name = path.stem.rsplit("-", 1)[0]
+            run_count = 0
+            last_run = 0
+            if version == 17 and len(data) >= 148:
+                last_run = struct.unpack_from("<Q", data, 120)[0]
+                run_count = struct.unpack_from("<I", data, 144)[0]
+            elif version == 23 and len(data) >= 156:
+                last_run = struct.unpack_from("<Q", data, 128)[0]
+                run_count = struct.unpack_from("<I", data, 152)[0]
+            elif version in (26, 30) and len(data) >= 212:
+                last_run = struct.unpack_from("<Q", data, 128)[0]
+                # Win10 1903+ shifted run_count to 0xC8; older uses 0xD0
+                rc_d0 = struct.unpack_from("<I", data, 208)[0]
+                rc_c8 = struct.unpack_from("<I", data, 200)[0]
+                run_count = rc_c8 if (version == 30 and rc_c8 and rc_d0 == 0) else rc_d0
+            return {
+                "executable": name,
+                "run_count": run_count,
+                "version": version,
+                "last_run_filetime": last_run,
+                "file": str(path),
+            }
+        except (struct.error, UnicodeDecodeError):
             return None
 
     # ------------------------------------------------------------------
-    def _metadata_targets(self, r: CollectorResult) -> None:
-        import glob
+    def _bam_dam(self, r: CollectorResult) -> None:
+        if winreg is None:
+            return
+        roots = (
+            ("bam", r"SYSTEM\CurrentControlSet\Services\bam\State\UserSettings"),
+            ("dam", r"SYSTEM\CurrentControlSet\Services\dam\State\UserSettings"),
+        )
+        found = 0
+        for label, base_key in roots:
+            try:
+                h = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key, 0, winreg.KEY_READ)
+            except OSError:
+                continue
+            try:
+                i = 0
+                while True:
+                    try:
+                        sid = winreg.EnumKey(h, i)
+                    except OSError:
+                        break
+                    i += 1
+                    try:
+                        sh = winreg.OpenKey(h, sid, 0, winreg.KEY_READ)
+                    except OSError:
+                        continue
+                    try:
+                        j = 0
+                        while True:
+                            try:
+                                val, raw, _tp = winreg.EnumValue(sh, j)
+                            except OSError:
+                                break
+                            j += 1
+                            if not isinstance(val, str) or "\\" not in val:
+                                continue
+                            norm_path = self._device_path_to_dos(val)
+                            exists = Path(norm_path).exists() if ":" in norm_path else None
+                            last_ft = struct.unpack_from("<Q", raw, 0)[0] if isinstance(raw, bytes) and len(raw) >= 8 else 0
+                            found += 1
+                            r.evidences.append(
+                                Evidence(
+                                    kind="artifact",
+                                    source=f"{label.upper()}:{sid}",
+                                    collector=self.name,
+                                    process_path=norm_path,
+                                    data={
+                                        "artifact": "bam",
+                                        "subsource": label,
+                                        "path": norm_path,
+                                        "raw_path": val,
+                                        "executable": os.path.basename(norm_path),
+                                        "last_run_filetime": last_ft,
+                                        "exists_on_disk": exists,
+                                    },
+                                )
+                            )
+                    finally:
+                        winreg.CloseKey(sh)
+            finally:
+                winreg.CloseKey(h)
+        r.availability.append(
+            TelemetryAvailability("BAM/DAM execution history", found > 0, "" if found else "unreadable or empty", 0.7, "artifacts")
+        )
 
+    @staticmethod
+    def _device_path_to_dos(val: str) -> str:
+        # e.g. \Device\HarddiskVolume3\Users\Player\Downloads\panel.exe
+        m = val
+        if m.lower().startswith("\\device\\harddiskvolume"):
+            parts = m.split("\\", 3)
+            if len(parts) == 4:
+                rel = parts[3]
+                # Probe existing drive letters A..Z read-only
+                for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                    cand = f"{letter}:\\{rel}"
+                    if Path(cand).exists():
+                        return cand
+                return "C:\\" + rel
+        return expand_windows_path(val)
+
+    # ------------------------------------------------------------------
+    def _userassist(self, r: CollectorResult) -> None:
+        if winreg is None:
+            return
+        ua_root = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"
+        try:
+            h = winreg.OpenKey(winreg.HKEY_CURRENT_USER, ua_root, 0, winreg.KEY_READ)
+        except OSError:
+            return
+        found = 0
+        try:
+            i = 0
+            while True:
+                try:
+                    guid = winreg.EnumKey(h, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    ch = winreg.OpenKey(h, f"{guid}\\Count", 0, winreg.KEY_READ)
+                except OSError:
+                    continue
+                try:
+                    j = 0
+                    while True:
+                        try:
+                            val, raw, _tp = winreg.EnumValue(ch, j)
+                        except OSError:
+                            break
+                        j += 1
+                        decoded = codecs.decode(val, "rot_13")
+                        if not decoded.lower().endswith(".exe"):
+                            continue
+                        path = expand_windows_path(decoded)
+                        exists = Path(path).exists() if (":" in path and not path.startswith("{")) else None
+                        run_count = struct.unpack_from("<I", raw, 4)[0] if isinstance(raw, bytes) and len(raw) >= 8 else 0
+                        found += 1
+                        r.evidences.append(
+                            Evidence(
+                                kind="artifact",
+                                source=f"UserAssist:{guid}",
+                                collector=self.name,
+                                process_path=path,
+                                data={
+                                    "artifact": "userassist",
+                                    "path": path,
+                                    "executable": os.path.basename(path),
+                                    "run_count": run_count,
+                                    "exists_on_disk": exists,
+                                },
+                            )
+                        )
+                finally:
+                    winreg.CloseKey(ch)
+        finally:
+            winreg.CloseKey(h)
+        r.availability.append(
+            TelemetryAvailability("UserAssist", found > 0, "" if found else "no EXE entries", 0.5, "artifacts")
+        )
+
+    # ------------------------------------------------------------------
+    def _staged_binaries(self, r: CollectorResult, ctx: PipelineContext) -> None:
+        """Scan high-risk user staging directories (depth<=2) for 3rd-party EXEs/DLLs."""
+        dirs: List[Path] = []
+        for env_key, sub in (
+            ("TEMP", ""),
+            ("USERPROFILE", "Downloads"),
+            ("USERPROFILE", "Desktop"),
+            ("PUBLIC", ""),
+        ):
+            base = os.environ.get(env_key)
+            if not base:
+                continue
+            cand = Path(base) / sub if sub else Path(base)
+            if cand.is_dir():
+                dirs.append(cand)
+        seen_paths = set()
+        found_files: List[Path] = []
+        for d in dirs:
+            try:
+                for p in d.iterdir():
+                    if p.is_file() and p.suffix.lower() in (".exe", ".dll"):
+                        found_files.append(p)
+                    elif p.is_dir():
+                        # 1 level deep inside Downloads/Temp/_MEI*
+                        try:
+                            for child in p.iterdir():
+                                if child.is_file() and child.suffix.lower() in (".exe", ".dll"):
+                                    found_files.append(child)
+                        except OSError:
+                            pass
+            except OSError:
+                continue
+        found_files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+        sigs = ctx.shared.get("signatures") or {}
+        do_pe = bool(ctx.policy.get("pe_inspection", True))
+        candidates = found_files[:80]
+        # Batch-verify Authenticode for staged files not already verified by SignatureCollector
+        need_sig = [str(p) for p in candidates if str(p).lower() not in sigs]
+        extra_sigs: Dict[str, dict] = {}
+        if need_sig:
+            for i in range(0, len(need_sig), 40):
+                chunk = need_sig[i : i + 40]
+                arr = "@(" + ",".join(ps_quote(p) for p in chunk) + ")"
+                rows = powershell_json(
+                    f"{arr} | ForEach-Object {{ if (Test-Path -LiteralPath $_) {{ "
+                    "$s = Get-AuthenticodeSignature -LiteralPath $_; "
+                    "[pscustomobject]@{ Path=$_; Status=$s.Status.ToString(); "
+                    "Publisher=if($s.SignerCertificate){$s.SignerCertificate.Subject}else{''} } } }}",
+                    timeout=60,
+                )
+                if rows:
+                    for row in rows:
+                        st = row.get("Status") or "UnknownError"
+                        extra_sigs[(row.get("Path") or "").lower()] = {
+                            "status": st,
+                            "chain_valid": st == "Valid",
+                            "publisher": row.get("Publisher") or "",
+                        }
+        for p in candidates:
+            sp = str(p)
+            low = sp.lower()
+            if low in seen_paths:
+                continue
+            seen_paths.add(low)
+            sig = sigs.get(low) or extra_sigs.get(low) or {}
+            chain_valid = sig.get("chain_valid")
+            pe_info = sig.get("pe") or (
+                inspect_pe(sp, scan_strings=(chain_valid is not True)) if do_pe else {}
+            )
+            sha = sig.get("sha256") or ""
+            if not sha:
+                try:
+                    if p.stat().st_size <= 100 * 1024 * 1024:
+                        sha = hash_file(sp)
+                except OSError:
+                    sha = ""
+            r.evidences.append(
+                Evidence(
+                    kind="artifact",
+                    source=f"StagingSweep:{p.parent.name}",
+                    collector=self.name,
+                    process_path=sp,
+                    hash_sha256=sha,
+                    data={
+                        "artifact": "staged_binary",
+                        "path": sp,
+                        "name": p.name,
+                        "ext": p.suffix.lower(),
+                        "signed": chain_valid,
+                        "signature_status": sig.get("status") or "",
+                        "publisher": sig.get("publisher") or "",
+                        "sha256": sha,
+                        "pe": pe_info,
+                    },
+                )
+            )
+
+    # ------------------------------------------------------------------
+    def _hosts(self, r: CollectorResult) -> None:
+        hosts_path = Path(WINDIR) / "System32" / "drivers" / "etc" / "hosts"
+        if not hosts_path.is_file():
+            return
+        try:
+            lines = hosts_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            return
+        for raw_line in lines:
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].lower() not in ("localhost", "broadcasthost"):
+                r.evidences.append(
+                    Evidence(
+                        kind="artifact", source="hosts_file", collector=self.name,
+                        data={"artifact": "hosts_entry", "ip": parts[0], "host": parts[1], "file": str(hosts_path)},
+                    )
+                )
+
+    # ------------------------------------------------------------------
+    def _metadata_targets(self, r: CollectorResult) -> None:
         for label, rel in METADATA_TARGETS:
             if "*" in rel:
                 matches = glob.glob(str(Path(WINDIR).parent / rel)) if rel.startswith("Users") else glob.glob(os.path.join(WINDIR, rel))

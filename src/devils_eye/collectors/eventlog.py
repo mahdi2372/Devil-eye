@@ -70,7 +70,7 @@ class EventLogCollector(Collector):
             rows = powershell_json(
                 f"Get-WinEvent -LogName '{channel}' -MaxEvents {self.max_per_channel} "
                 "-ErrorAction Stop | Select-Object Id,TimeCreated,ProviderName,"
-                "LevelDisplayName,Message | ConvertTo-Json -Depth 4",
+                "LevelDisplayName,Message",
                 timeout=45,
             )
             if rows is None:
@@ -86,18 +86,21 @@ class EventLogCollector(Collector):
                 eid = row.get("Id")
                 if wanted is not None and eid not in wanted:
                     continue
+                msg = (row.get("Message") or "")[:2000]
+                fields = self._parse_message_fields(msg)
                 r.evidences.append(
                     Evidence(
                         kind="event",
                         source=channel,
                         collector=self.name,
+                        process_path=fields.get("Image") or fields.get("SourceImage") or fields.get("NewProcessName") or "",
                         data={
                             "channel": channel,
                             "event_id": eid,
                             "task": row.get("LevelDisplayName") or "",
                             "provider": row.get("ProviderName") or "",
-                            "message": (row.get("Message") or "")[:2000],
-                            "fields": {},
+                            "message": msg,
+                            "fields": fields,
                         },
                     )
                 )
@@ -106,3 +109,28 @@ class EventLogCollector(Collector):
             )
         r.metrics = {"events": len(r.evidences)}
         return r
+
+    @staticmethod
+    def _parse_message_fields(message: str) -> Dict[str, str]:
+        """Extract key: value pairs from Sysmon / Security / CodeIntegrity messages."""
+        fields: Dict[str, str] = {}
+        for line in message.splitlines():
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            key = k.strip().replace(" ", "")
+            val = v.strip()
+            if not key or not val:
+                continue
+            # Normalize Security 4688 / CodeIntegrity field names to common keys
+            if key in ("NewProcessName", "ProcessName") and "NewProcessName" not in fields:
+                fields["NewProcessName"] = val
+            elif key in ("CreatorProcessName",) and "CreatorProcessName" not in fields:
+                fields["CreatorProcessName"] = val
+            elif key in ("ProcessCommandLine", "CommandLine") and "CommandLine" not in fields:
+                fields["CommandLine"] = val
+            elif key in ("FileName", "FilePath") and "FilePath" not in fields:
+                fields["FilePath"] = val
+            fields[k.strip()] = val
+            fields[key] = val
+        return fields

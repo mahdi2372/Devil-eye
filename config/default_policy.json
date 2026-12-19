@@ -1,5 +1,22 @@
 {
   "protected_processes": [
+    {"name": "hd-player.exe", "path": "", "note": "BlueStacks / MSI App Player (Free Fire)"},
+    {"name": "hd-agent.exe", "path": "", "note": "BlueStacks Agent"},
+    {"name": "bstksvc.exe", "path": "", "note": "BlueStacks Hypervisor Service"},
+    {"name": "dnplayer.exe", "path": "", "note": "LDPlayer (Free Fire)"},
+    {"name": "ldvboxheadless.exe", "path": "", "note": "LDPlayer Headless VM"},
+    {"name": "ld9boxheadless.exe", "path": "", "note": "LDPlayer 9 Headless VM"},
+    {"name": "memu.exe", "path": "", "note": "MEmu Play (Free Fire)"},
+    {"name": "memuheadless.exe", "path": "", "note": "MEmu Headless VM"},
+    {"name": "nox.exe", "path": "", "note": "NoxPlayer (Free Fire)"},
+    {"name": "noxvmhandle.exe", "path": "", "note": "Nox VM Handle"},
+    {"name": "androidemulatoren.exe", "path": "", "note": "GameLoop (Free Fire)"},
+    {"name": "androidemulatorex.exe", "path": "", "note": "GameLoop"},
+    {"name": "androidemulator.exe", "path": "", "note": "GameLoop"},
+    {"name": "aow_exe.exe", "path": "", "note": "GameLoop Engine"},
+    {"name": "mumuplayer.exe", "path": "", "note": "MuMu Player (Free Fire)"},
+    {"name": "mumuvmmheadless.exe", "path": "", "note": "MuMu Headless VM"},
+    {"name": "nemuheadless.exe", "path": "", "note": "MuMu Nemu VM"},
     {"name": "r5apex.exe", "path": ""},
     {"name": "fortniteclient-win64-shipping.exe", "path": ""},
     {"name": "valorant-win64.exe", "path": ""},
@@ -7,6 +24,9 @@
   ],
   "sensitivity": "balanced",
   "memory_inspection": "protected",
+  "pe_inspection": true,
+  "third_party_deep_scan": true,
+  "overlay_inspection": true,
   "etw_enabled": false,
   "score_thresholds": {"low": 10.0, "suspicious": 25.0, "high": 50.0, "critical": 75.0}
 }

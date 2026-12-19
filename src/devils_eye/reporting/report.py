@@ -102,9 +102,12 @@ class ReportBuilder:
             ],
             "signatures": [
                 {"path": ev.data.get("path"), "status": ev.data.get("status"),
-                 "publisher": ev.data.get("publisher"), "chain_valid": ev.data.get("chain_valid")}
+                 "publisher": ev.data.get("publisher"), "chain_valid": ev.data.get("chain_valid"),
+                 "sha256": ev.data.get("sha256") or ""}
                 for ev in snapshot.signatures.values()
             ],
+            "third_party_binaries": self._third_party_inventory(snapshot, processes),
+            "forensic_traces": self._forensic_traces(snapshot),
             "drivers": [
                 {"name": ev.data.get("name"), "path": ev.data.get("image_path"),
                  "state": ev.data.get("state"), "start": ev.data.get("start"),
@@ -199,6 +202,14 @@ class ReportBuilder:
         sig_rows = [
             [s["path"], s["status"], s["publisher"] or "—", "✅" if s["chain_valid"] else "❌"]
             for s in p["signatures"]
+        ]
+        tp_rows = [
+            [t["kind"], t["name"], t["path"], t["status"], t["pe_flags"] or "—", (t["sha256"][:12] + "…") if t["sha256"] else "—"]
+            for t in p.get("third_party_binaries", [])
+        ]
+        forensic_rows = [
+            [f["source"], f["item"], f["detail"], f["on_disk"]]
+            for f in p.get("forensic_traces", [])
         ]
         drv_rows = [
             [d["name"], d["path"], d["state"], d["signature"]] for d in p["drivers"]
@@ -411,6 +422,12 @@ footer {{
 <h2>Code signatures</h2>
 {table(["Path", "Status", "Publisher", "Chain"], sig_rows, "no binaries checked")}
 
+<h2>3rd-Party EXEs, DLLs & staged binaries</h2>
+{table(["Type", "Name", "Path", "Status", "PE / Cheat traits", "SHA-256"], tp_rows, "no 3rd-party/unsigned binaries flagged")}
+
+<h2>Forensic execution traces &amp; exclusions</h2>
+{table(["Source", "Executable / Value", "Detail", "On disk"], forensic_rows, "no forensic traces recorded")}
+
 <h2>Drivers</h2>
 {table(["Name", "Path", "State", "Signature"], drv_rows, "no drivers captured")}
 
@@ -435,3 +452,102 @@ footer {{
   <span>coverage {100 * cov:.0f}% · confidence {100 * float(v.get("confidence") or 0):.0f}%</span>
 </footer>
 </div></body></html>'''
+
+    @staticmethod
+    def _pe_summary(pe: Dict) -> str:
+        if not isinstance(pe, dict) or not pe.get("is_pe"):
+            return ""
+        tags: List[str] = []
+        if pe.get("packers"):
+            tags.append("pack:" + ",".join(pe["packers"]))
+        if pe.get("cheat_keywords"):
+            tags.append("kw:" + ",".join(pe["cheat_keywords"][:4]))
+        if pe.get("injection_apis"):
+            tags.append("inj:" + ",".join(pe["injection_apis"][:3]))
+        if pe.get("memory_rw_apis"):
+            tags.append("mem:" + ",".join(pe["memory_rw_apis"][:3]))
+        if pe.get("masquerade_original"):
+            tags.append("masq:" + pe["masquerade_original"])
+        return "; ".join(tags)
+
+    def _third_party_inventory(self, snapshot, processes) -> List[Dict]:
+        items: List[Dict] = []
+        seen = set()
+        for p in processes:
+            low = (p.path or "").lower()
+            if not low or low.startswith("c:\\windows\\") or p.signed is True:
+                continue
+            seen.add(low)
+            items.append({
+                "kind": "EXE (running)",
+                "name": p.name,
+                "path": p.path,
+                "status": p.signature_status or "NotSigned",
+                "pe_flags": self._pe_summary(p.pe_info),
+                "sha256": p.sha256,
+            })
+        for p in processes:
+            for mod in p.modules:
+                d = mod.data
+                mpath = d.get("module_path") or ""
+                low = mpath.lower()
+                if not low or low.startswith("c:\\windows\\") or d.get("signed") is True or low in seen:
+                    continue
+                seen.add(low)
+                items.append({
+                    "kind": f"DLL ({p.name})",
+                    "name": d.get("name") or "",
+                    "path": mpath,
+                    "status": d.get("signature_status") or "NotSigned",
+                    "pe_flags": self._pe_summary(snapshot.pe_files.get(low, {})),
+                    "sha256": d.get("sha256") or "",
+                })
+        for art in snapshot.artifacts:
+            d = art.data
+            if d.get("artifact") != "staged_binary":
+                continue
+            apath = d.get("path") or ""
+            low = apath.lower()
+            if not low or d.get("signed") is True or low in seen:
+                continue
+            seen.add(low)
+            items.append({
+                "kind": f"Staged {d.get('ext', '').upper().lstrip('.')}",
+                "name": d.get("name") or "",
+                "path": apath,
+                "status": d.get("signature_status") or "Unsigned/Unverified",
+                "pe_flags": self._pe_summary(d.get("pe") or {}),
+                "sha256": d.get("sha256") or "",
+            })
+        return items[:250]
+
+    @staticmethod
+    def _forensic_traces(snapshot) -> List[Dict]:
+        rows: List[Dict] = []
+        for art in snapshot.artifacts:
+            d = art.data
+            akind = d.get("artifact") or ""
+            if akind in ("prefetch", "bam", "userassist"):
+                exists = d.get("exists_on_disk")
+                rows.append({
+                    "source": akind.upper(),
+                    "item": d.get("executable") or d.get("path") or "",
+                    "detail": d.get("path") or f"run_count={d.get('run_count', 0)}",
+                    "on_disk": "Yes" if exists is True else "No (deleted)" if exists is False else "Unknown",
+                })
+        for df in snapshot.defender:
+            if df.data.get("component") == "defender_exclusion":
+                rows.append({
+                    "source": "Defender Exclusion",
+                    "item": df.data.get("exclusion_kind") or "",
+                    "detail": df.data.get("value") or "",
+                    "on_disk": "—",
+                })
+        for ov in snapshot.overlays:
+            rows.append({
+                "source": "Overlay Window",
+                "item": ov.data.get("process_name") or "",
+                "detail": f"title='{ov.data.get('title')}' exstyle={ov.data.get('exstyle')}",
+                "on_disk": "Running",
+            })
+        return rows[:250]

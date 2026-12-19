@@ -1,8 +1,8 @@
 # Windows version resource for DevilsEye.exe (PyInstaller --version-file)
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(0, 1, 0, 0),
-    prodvers=(0, 1, 0, 0),
+    filevers=(0, 2, 0, 0),
+    prodvers=(0, 2, 0, 0),
     mask=0x3F,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct(u"CompanyName", u"Devil's Eye Project"),
             StringStruct(u"FileDescription", u"Devil's Eye - defensive Windows integrity monitor"),
-            StringStruct(u"FileVersion", u"0.1.0.0"),
+            StringStruct(u"FileVersion", u"0.2.0.0"),
             StringStruct(u"InternalName", u"DevilsEye"),
             StringStruct(u"LegalCopyright", u"MIT License"),
             StringStruct(u"OriginalFilename", u"DevilsEye.exe"),
             StringStruct(u"ProductName", u"Devil's Eye"),
-            StringStruct(u"ProductVersion", u"0.1.0.0"),
+            StringStruct(u"ProductVersion", u"0.2.0.0"),
           ],
         )
       ]

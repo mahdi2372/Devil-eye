@@ -16,12 +16,12 @@ coverage-scaled picture.
 
 | Aspect | Detail |
 |---|---|
-| **What** | The protected game was started by cmd/powershell/wscript/mshta instead of its normal launcher. |
+| **What** | The protected game/emulator was started by cmd/powershell/wscript/mshta instead of its normal launcher. |
 | **Where** | Process tree (parent→child relation). |
 | **Evidence** | Process evidence for both parent and child. |
 | **Base confidence** | 0.65 |
 | **Severity** | 6.0 / 10 |
-| **Risk contribution** | Medium-high for games; cheat loaders frequently boot games through a shell. |
+| **Risk contribution** | Medium-high for games/emulators; cheat loaders frequently boot games through a shell. |
 
 ## Category: `command_line`
 
@@ -29,12 +29,23 @@ coverage-scaled picture.
 
 | Aspect | Detail |
 |---|---|
-| **What** | Command line matches known injection/obfuscation/living-off-the-land patterns. |
+| **What** | Command line matches known injection/obfuscation/tampering/living-off-the-land patterns. |
 | **Where** | Process command line (process inventory / Sysmon EID1 / Security 4688). |
 | **Evidence** | Process evidence carrying the raw command line. |
-| **Base confidence** | pattern-dependent |
+| **Base confidence** | 0.7 |
 | **Severity** | 5.0 / 10 |
-| **Risk contribution** | Varies by pattern; encoded PowerShell alone is low, explicit --inject is high. |
+| **Risk contribution** | Varies by pattern; encoded PowerShell alone is low, explicit --inject or Defender tampering is high. |
+
+### DE-FF-002 — Suspicious ADB or emulator-bridge tampering
+
+| Aspect | Detail |
+|---|---|
+| **What** | ADB executed from a non-emulator/staging folder, ran mod-push commands, or an unsigned tool holds a local ADB socket. |
+| **Where** | Process inventory + command lines + TCP connections (ports 5037/5555-5585). |
+| **Evidence** | Process/command-line/network evidence. |
+| **Base confidence** | 0.75 |
+| **Severity** | 7.0 / 10 |
+| **Risk contribution** | High: Free Fire emulator panels often push modified libil2cpp.so or connect directly over local ADB ports. |
 
 ## Category: `driver`
 
@@ -62,6 +73,39 @@ coverage-scaled picture.
 | **Severity** | 4.0 / 10 |
 | **Risk contribution** | Low alone, but upgrades drop-only findings to 'executed'. |
 
+### DE-FILE-002 — Forensic trace of deleted or suspicious 3rd-party tool
+
+| Aspect | Detail |
+|---|---|
+| **What** | Prefetch, BAM, or UserAssist shows execution of a binary from a staging/user directory that was later deleted, or matches cheat/panel naming. |
+| **Where** | Prefetch / BAM / UserAssist forensic artifacts. |
+| **Evidence** | Artifact execution record (path, run count, on-disk presence). |
+| **Base confidence** | 0.8 |
+| **Severity** | 6.5 / 10 |
+| **Risk contribution** | High: catches Free Fire panel EXEs executed and deleted right before inspection. |
+
+### DE-PE-001 — Packed, high-entropy, or PyInstaller-bundled unsigned binary
+
+| Aspect | Detail |
+|---|---|
+| **What** | An unsigned EXE/DLL exhibits packer/protector sections (UPX/VMProtect/Themida/Enigma), PyInstaller bundling, or high section entropy (>=7.2). |
+| **Where** | Static PE header and section analysis. |
+| **Evidence** | Signature / staged binary PE inspection evidence. |
+| **Base confidence** | 0.75 |
+| **Severity** | 6.0 / 10 |
+| **Risk contribution** | Medium-high: Free Fire panel EXEs are routinely packed with UPX, VMProtect, ConfuserEx, or PyInstaller. |
+
+### DE-PE-002 — PE imports injection/memory APIs, cheat keywords, or masquerades
+
+| Aspect | Detail |
+|---|---|
+| **What** | An unsigned EXE/DLL imports process-injection/memory-manipulation APIs, contains Free Fire panel/cheat indicators, or masquerades OriginalFilename. |
+| **Where** | Static PE import table, VersionInfo, and string metadata. |
+| **Evidence** | Signature / staged binary PE inspection evidence. |
+| **Base confidence** | 0.8 |
+| **Severity** | 7.5 / 10 |
+| **Risk contribution** | High: direct static fingerprint of external memory panels, DLL injectors, or disguised loaders. |
+
 ## Category: `memory_integrity`
 
 ### DE-MEM-001 — Executable private memory in the protected process
@@ -73,7 +117,7 @@ coverage-scaled picture.
 | **Evidence** | Memory region evidence (base/size/state/protect). |
 | **Base confidence** | 0.75 |
 | **Severity** | 8.0 / 10 |
-| **Risk contribution** | High for a protected game (JIT engines normally use image-backed or RW→RX transitions). |
+| **Risk contribution** | High for a protected game/emulator (JIT engines normally use image-backed or RW→RX transitions). |
 
 ### DE-MEM-002 — Thread start address outside any module
 
@@ -92,7 +136,7 @@ coverage-scaled picture.
 
 | Aspect | Detail |
 |---|---|
-| **What** | A DLL without a valid signature is mapped into the protected game. |
+| **What** | A DLL without a valid signature is mapped into the protected game/emulator. |
 | **Where** | Module inventory of the protected process. |
 | **Evidence** | Module evidence (path/base/size) + signature evidence. |
 | **Base confidence** | 0.85 |
@@ -121,6 +165,17 @@ coverage-scaled picture.
 | **Severity** | 5.0 / 10 |
 | **Risk contribution** | Medium: updaters do this occasionally; corroborate before escalation. |
 
+### DE-MOD-004 — Unsigned 3rd-party or proxy-sideloaded DLL detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | An unsigned 3rd-party DLL or known proxy-sideload DLL (version.dll/d3d11.dll/xinput1_3.dll/imgui.dll) was loaded from a non-OS folder or staged on disk. |
+| **Where** | Loaded process modules + staging directory sweep. |
+| **Evidence** | Module evidence or staged DLL artifact + Authenticode signature. |
+| **Base confidence** | 0.75 |
+| **Severity** | 6.5 / 10 |
+| **Risk contribution** | Medium-high: Free Fire panels frequently deploy proxy DLLs or custom helper DLLs alongside portable EXEs. |
+
 ## Category: `network`
 
 ### DE-NET-001 — Unsigned/staged process with established outbound connection
@@ -132,7 +187,7 @@ coverage-scaled picture.
 | **Evidence** | Network evidence + process + signature evidence. |
 | **Base confidence** | 0.7 |
 | **Severity** | 6.0 / 10 |
-| **Risk contribution** | Medium-high: C2 for loaders; benign portable tools can false-positive → dampening applied. |
+| **Risk contribution** | Medium-high: C2/auth server for panel loaders; benign portable tools can false-positive → dampening applied. |
 
 ## Category: `persistence`
 
@@ -171,6 +226,17 @@ coverage-scaled picture.
 
 ## Category: `process_integrity`
 
+### DE-FF-001 — Transparent topmost overlay or Free Fire panel window
+
+| Aspect | Detail |
+|---|---|
+| **What** | A 3rd-party process owns a transparent topmost overlay window or a window titled as a cheat/panel tool. |
+| **Where** | Top-level window enumeration (user32.EnumWindows). |
+| **Evidence** | Overlay window metadata + owning process evidence. |
+| **Base confidence** | 0.8 |
+| **Severity** | 7.5 / 10 |
+| **Risk contribution** | High: external ESP/aimbot panels draw WS_EX_TOPMOST+WS_EX_LAYERED+WS_EX_TRANSPARENT overlays or panel GUIs. |
+
 ### DE-PROC-001 — Unsigned executable outside trusted directories
 
 | Aspect | Detail |
@@ -180,18 +246,29 @@ coverage-scaled picture.
 | **Evidence** | Process evidence + Authenticode status evidence for the same path. |
 | **Base confidence** | 0.6 |
 | **Severity** | 4.0 / 10 |
-| **Risk contribution** | Weak on its own; gains weight only when corroborated (modules, network, telemetry). |
+| **Risk contribution** | Weak on its own; gains weight only when corroborated (modules, PE anomalies, network, telemetry). |
 
 ### DE-PROC-002 — Executable running from world-writable/shared location
 
 | Aspect | Detail |
 |---|---|
-| **What** | Code executes from Users\Public, Temp or INetCache — classic dropper staging areas. |
+| **What** | Code executes from Users\Public, Temp, INetCache, or PyInstaller _MEI staging — classic dropper/panel staging areas. |
 | **Where** | Process inventory + file path. |
 | **Evidence** | Process evidence; path string; signature status when present. |
 | **Base confidence** | 0.7 |
 | **Severity** | 6.0 / 10 |
 | **Risk contribution** | Medium: legitimate installers sometimes stage here, so confidence stays moderate. |
+
+### DE-PROC-003 — Unsigned 3rd-party executable running from user or portable folder
+
+| Aspect | Detail |
+|---|---|
+| **What** | An unsigned 3rd-party executable runs from Downloads, Desktop, Documents, AppData, or outside standard install roots. |
+| **Where** | Process inventory + Authenticode signature verification. |
+| **Evidence** | Process evidence + signature evidence. |
+| **Base confidence** | 0.65 |
+| **Severity** | 4.5 / 10 |
+| **Risk contribution** | Low-medium alone (portable tools exist); escalates strongly when paired with PE packer, overlay, or injection traits. |
 
 ## Category: `scheduled_task`
 
@@ -225,7 +302,7 @@ coverage-scaled picture.
 
 | Aspect | Detail |
 |---|---|
-| **What** | Signature validation failed (HashMismatch/NotSigned-on-expected/revoked) for a running image. |
+| **What** | Signature validation failed (HashMismatch/NotTrusted/Revoked) for a running image. |
 | **Where** | Authenticode verification result for the file path. |
 | **Evidence** | Signature evidence (status, publisher, chain validity). |
 | **Base confidence** | 0.9 |
@@ -234,11 +311,22 @@ coverage-scaled picture.
 
 ## Category: `telemetry`
 
+### DE-DEF-001 — Microsoft Defender exclusion on user-writable path or executable extension
+
+| Aspect | Detail |
+|---|---|
+| **What** | Windows Defender excludes Downloads, Desktop, Temp, Public, drive roots, or .exe/.dll extensions from scanning. |
+| **Where** | Get-MpPreference / HKLM\...\Windows Defender\Exclusions. |
+| **Evidence** | Defender exclusion telemetry evidence. |
+| **Base confidence** | 0.85 |
+| **Severity** | 7.0 / 10 |
+| **Risk contribution** | High: Free Fire panel loaders routinely instruct users to add Defender exclusions for Downloads/Temp/.exe. |
+
 ### DE-TEL-001 — CreateRemoteThread into the protected process
 
 | Aspect | Detail |
 |---|---|
-| **What** | Sysmon EID 8: another process created a thread inside the protected game. |
+| **What** | Sysmon EID 8: another process created a thread inside the protected game/emulator. |
 | **Where** | Microsoft-Windows-Sysmon/Operational. |
 | **Evidence** | Event evidence (EID 8) with source/target images. |
 | **Base confidence** | 0.85 |
@@ -249,20 +337,20 @@ coverage-scaled picture.
 
 | Aspect | Detail |
 |---|---|
-| **What** | Sysmon EID 10: a process opened the game with VM_WRITE/ALL_ACCESS rights. |
+| **What** | Sysmon EID 10: a process opened the game/emulator with VM_WRITE/ALL_ACCESS/VM_OPERATION rights. |
 | **Where** | Microsoft-Windows-Sysmon/Operational. |
 | **Evidence** | Event evidence (EID 10) GrantedAccess. |
 | **Base confidence** | 0.7 |
 | **Severity** | 7.0 / 10 |
-| **Risk contribution** | High: write access to game memory is the cheat primitive. |
+| **Risk contribution** | High: write access to game/emulator memory is the cheat primitive. |
 
 ### DE-TEL-003 — Defender detection references an observed binary
 
 | Aspect | Detail |
 |---|---|
-| **What** | Microsoft Defender flagged a path that also appears in our process/persistence evidence. |
+| **What** | Microsoft Defender flagged a path that also appears in our process/service/persistence/artifact evidence. |
 | **Where** | Defender Operational / Get-MpThreatDetection. |
-| **Evidence** | Defender detection evidence + matching process/persistence evidence. |
+| **Evidence** | Defender detection evidence + matching process/service/persistence/artifact evidence. |
 | **Base confidence** | 0.8 |
 | **Severity** | 8.0 / 10 |
 | **Risk contribution** | High: independent security product corroborates our findings. |

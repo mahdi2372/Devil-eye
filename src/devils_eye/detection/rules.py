@@ -8,9 +8,11 @@ Imported by the DetectionEngine; every rule executes in isolation.
 
 from __future__ import annotations
 
+import os
 import re
-from typing import List
+from typing import Dict, List
 
+from ..collectors.pe_inspect import PROXY_DLL_NAMES
 from ..core.config import Policy
 from ..core.models import Evidence, Indicator
 from ..normalization.normalizer import HostSnapshot, ProcessView
@@ -19,30 +21,54 @@ from .engine import rule
 SYSTEM_MODULE_DIRS = (r"c:\windows\system32", r"c:\windows\syswow64", r"c:\windows\winsxs")
 WRITABLE_SHARED_FRAGMENTS = (
     "\\users\\public\\", "\\temp\\", "\\appdata\\local\\temp",
-    "\\appdata\\local\\microsoft\\windows\\inetcache",
+    "\\appdata\\local\\microsoft\\windows\\inetcache", "\\_mei",
 )
-SUSPICIOUS_PARENTS = ("cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe",
-                      "mshta.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe")
+USER_DROP_FRAGMENTS = (
+    "\\downloads\\", "\\desktop\\", "\\documents\\", "\\appdata\\roaming\\",
+    "\\programdata\\",
+)
+SUSPICIOUS_PARENTS = (
+    "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe",
+    "mshta.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe",
+)
 KNOWN_SYSTEM_MODULES = {
     "ntdll.dll", "kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll",
     "advapi32.dll", "ole32.dll", "shell32.dll", "ws2_32.dll", "crypt32.dll",
 }
+SUSPICIOUS_TOOL_NAME_RE = re.compile(
+    r"(panel|aimbot|headshot|xiter|ffh4x|injector|chams|wallhack|"
+    r"bypass|spoofer|magic[-_ ]?bullet|antiban|anti[-_ ]?ban|regedit[-_ ]?vip)",
+    re.I,
+)
+ADB_SUSPICIOUS_CMD_RE = re.compile(
+    r"(connect\s+127\.0\.0\.1|push\s+.*\.(so|apk|cfg|ini|lua)|libil2cpp|/data/local/tmp|chmod\s+777)",
+    re.I,
+)
+ADB_LEGIT_EMULATOR_DIRS = (
+    "bluestacks", "ldplayer", "memu", "nox", "gameloft", "gameloop",
+    "txgameassistant", "mumu", "nemu", "android\\sdk", "platform-tools",
+)
 CMDLINE_PATTERNS = [
     (re.compile(r"--inject\b|/inject\b", re.I), "explicit injection flag on command line", 8.0),
     (re.compile(r"powershell.*-(e|enc|encodedcommand)\b", re.I), "encoded PowerShell command", 6.0),
     (re.compile(r"regsvr32\s+/i:https?://", re.I), "regsvr32 squiblydoo-style remote load", 8.0),
     (re.compile(r"mshta\s+(vbscript:|javascript:|https?://)", re.I), "mshta script execution", 7.0),
-    (re.compile(r"rundll32(\\.exe)?.*[\\/]temp[\\/].*\.dll", re.I), "rundll32 executing DLL from temp", 7.5),
+    (re.compile(r"rundll32(\.exe)?.*[\\/]temp[\\/].*\.dll", re.I), "rundll32 executing DLL from temp", 7.5),
     (re.compile(r"-nop(rofile)?\s+-w(indowstyle)?\s+hidden", re.I), "hidden PowerShell window", 4.0),
+    (re.compile(r"(Add-MpPreference|Set-MpPreference).*(Exclusion|DisableRealtimeMonitoring)", re.I), "Defender tampering via PowerShell", 8.0),
+    (re.compile(r"\bsc(\.exe)?\s+(stop|delete|config)\s+(sysmon|sysmon64|windefend)", re.I), "security telemetry service tampering", 8.5),
 ]
 
 
 def _mk(title: str, description: str, view_or_path, evidence_ids: List[str],
-        location: str = "", confidence: float = 0.0, **extras) -> Indicator:
+        location: str = "", confidence: float = 0.0,
+        include_publisher: bool = False, sha256: str = "", **extras) -> Indicator:
     if isinstance(view_or_path, ProcessView):
-        path, pid, sha = view_or_path.path, view_or_path.pid, view_or_path.sha256
+        path, pid, sha = view_or_path.path, view_or_path.pid, view_or_path.sha256 or sha256
+        if include_publisher and view_or_path.publisher and "publisher" not in extras:
+            extras["publisher"] = view_or_path.publisher
     else:
-        path, pid, sha = str(view_or_path or ""), None, ""
+        path, pid, sha = str(view_or_path or ""), None, sha256
     return Indicator(
         rule_id="", rule_name="", category="", severity=0.0, confidence=confidence,
         title=title, description=description,
@@ -52,18 +78,30 @@ def _mk(title: str, description: str, view_or_path, evidence_ids: List[str],
 
 
 def _in_writable_shared(path: str) -> bool:
-    p = path.lower()
+    p = (path or "").lower()
     return any(f in p for f in WRITABLE_SHARED_FRAGMENTS)
 
 
+def _in_user_drop_dir(path: str) -> bool:
+    p = (path or "").lower()
+    return any(f in p for f in USER_DROP_FRAGMENTS)
+
+
 def _in_system_dir(path: str) -> bool:
-    p = path.lower()
+    p = (path or "").lower()
     return any(p.startswith(d) for d in SYSTEM_MODULE_DIRS)
 
 
 def _sig_evidence_ids(snap: HostSnapshot, path: str) -> List[str]:
-    ev = snap.signatures.get(path.lower())
+    ev = snap.signatures.get((path or "").lower())
     return [ev.id] if ev else []
+
+
+def _sig_status(snap: HostSnapshot, path: str) -> tuple[bool | None, str, str]:
+    ev = snap.signatures.get((path or "").lower())
+    if not ev:
+        return None, "", ""
+    return ev.data.get("chain_valid"), ev.data.get("publisher") or "", ev.id
 
 
 # ==========================================================================
@@ -76,7 +114,7 @@ def _sig_evidence_ids(snap: HostSnapshot, path: str) -> List[str]:
     what="A running executable has no valid Authenticode signature and lives outside trusted OS directories.",
     where="Process inventory (path of the image).",
     evidence="Process evidence + Authenticode status evidence for the same path.",
-    risk="Weak on its own; gains weight only when corroborated (modules, network, telemetry).",
+    risk="Weak on its own; gains weight only when corroborated (modules, PE anomalies, network, telemetry).",
 )
 def unsigned_executable(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
@@ -89,7 +127,7 @@ def unsigned_executable(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
         out.append(_mk(
             f"Unsigned executable: {view.name}",
             f"'{view.path}' is running without a valid signature (pid {view.pid}).",
-            view, ev_ids, confidence=0.6,
+            view, ev_ids, confidence=0.6, include_publisher=True,
         ))
     return out
 
@@ -97,7 +135,7 @@ def unsigned_executable(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 @rule(
     "DE-PROC-002", "Executable running from world-writable/shared location",
     "process_integrity", 6.0, 0.7,
-    what="Code executes from Users\\Public, Temp or INetCache — classic dropper staging areas.",
+    what="Code executes from Users\\Public, Temp, INetCache, or PyInstaller _MEI staging — classic dropper/panel staging areas.",
     where="Process inventory + file path.",
     evidence="Process evidence; path string; signature status when present.",
     risk="Medium: legitimate installers sometimes stage here, so confidence stays moderate.",
@@ -109,23 +147,52 @@ def executable_in_writable_shared(snap: HostSnapshot, policy: Policy) -> List[In
             ev_ids = view.evidence_ids + _sig_evidence_ids(snap, view.path)
             out.append(_mk(
                 f"Executable staged in writable location: {view.name}",
-                f"'{view.path}' (pid {view.pid}) runs from a world-writable staging directory.",
-                view, ev_ids, confidence=0.7,
+                f"'{view.path}' (pid {view.pid}) runs from a staging/temp directory.",
+                view, ev_ids, confidence=0.7, include_publisher=True,
+            ))
+    return out
+
+
+@rule(
+    "DE-PROC-003", "Unsigned 3rd-party executable running from user or portable folder",
+    "process_integrity", 4.5, 0.65,
+    what="An unsigned 3rd-party executable runs from Downloads, Desktop, Documents, AppData, or outside standard install roots.",
+    where="Process inventory + Authenticode signature verification.",
+    evidence="Process evidence + signature evidence.",
+    risk="Low-medium alone (portable tools exist); escalates strongly when paired with PE packer, overlay, or injection traits.",
+)
+def third_party_user_executable(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for view in snap.processes.values():
+        if view.signed is not False or not view.path:
+            continue
+        low = view.path.lower()
+        if policy.in_trusted_directory(low) or _in_writable_shared(low):
+            continue
+        in_standard_root = low.startswith((
+            "c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\",
+        ))
+        if _in_user_drop_dir(low) or not in_standard_root:
+            ev_ids = view.evidence_ids + _sig_evidence_ids(snap, view.path)
+            out.append(_mk(
+                f"Unsigned 3rd-party executable: {view.name}",
+                f"'{view.path}' (pid {view.pid}) is an unsigned 3rd-party binary in a user/portable path.",
+                view, ev_ids, confidence=0.65, include_publisher=True,
             ))
     return out
 
 
 # ==========================================================================
-# Ancestry / command line
+# Ancestry / command line / Free Fire ADB & Overlays
 # ==========================================================================
 
 @rule(
     "DE-ANC-001", "Protected process launched by a scripting/shell host",
     "ancestry", 6.0, 0.65,
-    what="The protected game was started by cmd/powershell/wscript/mshta instead of its normal launcher.",
+    what="The protected game/emulator was started by cmd/powershell/wscript/mshta instead of its normal launcher.",
     where="Process tree (parent→child relation).",
     evidence="Process evidence for both parent and child.",
-    risk="Medium-high for games; cheat loaders frequently boot games through a shell.",
+    risk="Medium-high for games/emulators; cheat loaders frequently boot games through a shell.",
 )
 def suspicious_parent_of_protected(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
@@ -144,11 +211,11 @@ def suspicious_parent_of_protected(snap: HostSnapshot, policy: Policy) -> List[I
 
 @rule(
     "DE-CMD-001", "Suspicious command-line pattern",
-    "command_line", 5.0, 0.0,  # confidence & severity adjusted per pattern
-    what="Command line matches known injection/obfuscation/living-off-the-land patterns.",
+    "command_line", 5.0, 0.7,
+    what="Command line matches known injection/obfuscation/tampering/living-off-the-land patterns.",
     where="Process command line (process inventory / Sysmon EID1 / Security 4688).",
     evidence="Process evidence carrying the raw command line.",
-    risk="Varies by pattern; encoded PowerShell alone is low, explicit --inject is high.",
+    risk="Varies by pattern; encoded PowerShell alone is low, explicit --inject or Defender tampering is high.",
 )
 def cmdline_patterns(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
@@ -168,6 +235,78 @@ def cmdline_patterns(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     return out
 
 
+@rule(
+    "DE-FF-001", "Transparent topmost overlay or Free Fire panel window",
+    "process_integrity", 7.5, 0.8,
+    what="A 3rd-party process owns a transparent topmost overlay window or a window titled as a cheat/panel tool.",
+    where="Top-level window enumeration (user32.EnumWindows).",
+    evidence="Overlay window metadata + owning process evidence.",
+    risk="High: external ESP/aimbot panels draw WS_EX_TOPMOST+WS_EX_LAYERED+WS_EX_TRANSPARENT overlays or panel GUIs.",
+)
+def panel_or_overlay_window(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ov in snap.overlays:
+        d = ov.data
+        pid = d.get("pid")
+        proc = snap.processes.get(pid) if pid else snap.find_process_by_path(d.get("process_path") or "")
+        if proc and proc.signed is True and not d.get("title_match"):
+            # Signed vendor overlays (e.g. Discord/NVIDIA GeForce Experience) are dampened / skipped unless explicit panel title
+            continue
+        title = d.get("title") or "(untitled overlay)"
+        conf = 0.88 if d.get("title_match") else 0.75
+        ev_ids = [ov.id] + (proc.evidence_ids if proc else [])
+        target = proc or (d.get("process_path") or d.get("process_name") or title)
+        out.append(_mk(
+            f"Panel/overlay window detected: {d.get('process_name') or title}",
+            f"Window '{title}' (exstyle={d.get('exstyle')}, topmost={d.get('topmost')}, "
+            f"transparent_layered={d.get('transparent_layered')}).",
+            target, ev_ids, location=d.get("process_path") or title, confidence=conf,
+            include_publisher=bool(proc),
+        ))
+    return out
+
+
+@rule(
+    "DE-FF-002", "Suspicious ADB or emulator-bridge tampering",
+    "command_line", 7.0, 0.75,
+    what="ADB executed from a non-emulator/staging folder, ran mod-push commands, or an unsigned tool holds a local ADB socket.",
+    where="Process inventory + command lines + TCP connections (ports 5037/5555-5585).",
+    evidence="Process/command-line/network evidence.",
+    risk="High: Free Fire emulator panels often push modified libil2cpp.so or connect directly over local ADB ports.",
+)
+def suspicious_adb_bridge(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    adb_ports = {str(p) for p in range(5555, 5586)} | {"5037"}
+    for view in snap.processes.values():
+        low_name = (view.name or "").lower()
+        low_path = (view.path or "").lower()
+        if low_name == "adb.exe":
+            is_legit_dir = any(d in low_path for d in ADB_LEGIT_EMULATOR_DIRS)
+            cmd_hit = bool(ADB_SUSPICIOUS_CMD_RE.search(view.cmdline or ""))
+            if (not is_legit_dir and view.signed is not True) or cmd_hit:
+                out.append(_mk(
+                    "Suspicious ADB bridge execution",
+                    f"'{view.path}' cmd='{view.cmdline[:250]}' (signed={view.signed}).",
+                    view, view.evidence_ids + _sig_evidence_ids(snap, view.path),
+                    confidence=0.8 if cmd_hit else 0.7, include_publisher=True,
+                ))
+        elif view.signed is False and view.network:
+            adb_conns = []
+            for n in view.network:
+                rem = str(n.data.get("remote") or "")
+                if rem.startswith(("127.0.0.1:", "::1:")) and rem.rsplit(":", 1)[-1] in adb_ports:
+                    adb_conns.append(n)
+            if adb_conns:
+                out.append(_mk(
+                    f"Unsigned tool targeting local emulator ADB port: {view.name}",
+                    f"'{view.path}' connected to local ADB endpoint {adb_conns[0].data.get('remote')}.",
+                    view, view.evidence_ids + [c.id for c in adb_conns],
+                    location=str(adb_conns[0].data.get("remote")), confidence=0.8,
+                    include_publisher=True,
+                ))
+    return out
+
+
 # ==========================================================================
 # Module / DLL integrity
 # ==========================================================================
@@ -175,7 +314,7 @@ def cmdline_patterns(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 @rule(
     "DE-MOD-001", "Unsigned module loaded into the protected process",
     "module_integrity", 8.0, 0.85,
-    what="A DLL without a valid signature is mapped into the protected game.",
+    what="A DLL without a valid signature is mapped into the protected game/emulator.",
     where="Module inventory of the protected process.",
     evidence="Module evidence (path/base/size) + signature evidence.",
     risk="High: injected cheat DLLs are typically unsigned or stolen-signed.",
@@ -191,6 +330,7 @@ def unsigned_module_in_protected(snap: HostSnapshot, policy: Policy) -> List[Ind
                     f"'{d.get('module_path')}' mapped into '{view.path}' (pid {view.pid}).",
                     view, [mod.id] + _sig_evidence_ids(snap, d.get("module_path") or ""),
                     location=d.get("module_path") or "", confidence=0.85,
+                    publisher=d.get("publisher") or "",
                 ))
     return out
 
@@ -238,8 +378,186 @@ def module_from_writable_shared(snap: HostSnapshot, policy: Policy) -> List[Indi
                 out.append(_mk(
                     f"Module staged in writable location: {mod.data.get('name')}",
                     f"'{mpath}' mapped into '{view.path}'.",
-                    view, [mod.id], location=mpath, confidence=0.7,
+                    view, [mod.id] + _sig_evidence_ids(snap, mpath),
+                    location=mpath, confidence=0.7,
+                    publisher=mod.data.get("publisher") or "",
                 ))
+    return out
+
+
+@rule(
+    "DE-MOD-004", "Unsigned 3rd-party or proxy-sideloaded DLL detected",
+    "module_integrity", 6.5, 0.75,
+    what="An unsigned 3rd-party DLL or known proxy-sideload DLL (version.dll/d3d11.dll/xinput1_3.dll/imgui.dll) was loaded from a non-OS folder or staged on disk.",
+    where="Loaded process modules + staging directory sweep.",
+    evidence="Module evidence or staged DLL artifact + Authenticode signature.",
+    risk="Medium-high: Free Fire panels frequently deploy proxy DLLs or custom helper DLLs alongside portable EXEs.",
+)
+def third_party_or_proxy_dll(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for view in snap.processes.values():
+        if view.protected:
+            continue  # already handled by DE-MOD-001
+        for mod in view.modules:
+            d = mod.data
+            mpath = d.get("module_path") or ""
+            mname = (d.get("name") or os.path.basename(mpath)).lower()
+            if not mpath or d.get("signed") is not False or _in_system_dir(mpath):
+                continue
+            is_proxy = mname in PROXY_DLL_NAMES
+            in_drop = _in_user_drop_dir(mpath)
+            if not (is_proxy or in_drop):
+                continue
+            key = mpath.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            reason = "known proxy/sideload DLL" if is_proxy else "unsigned 3rd-party DLL in user folder"
+            out.append(_mk(
+                f"3rd-party DLL ({reason}): {mname}",
+                f"'{mpath}' loaded into '{view.path}' (pid {view.pid}).",
+                view, [mod.id] + _sig_evidence_ids(snap, mpath),
+                location=mpath, confidence=0.85 if is_proxy else 0.7,
+                publisher=d.get("publisher") or "",
+            ))
+    for art in snap.artifacts:
+        d = art.data
+        if d.get("artifact") != "staged_binary" or d.get("ext") != ".dll":
+            continue
+        if d.get("signed") is True:
+            continue
+        apath = d.get("path") or ""
+        aname = (d.get("name") or "").lower()
+        key = apath.lower()
+        if not apath or key in seen:
+            continue
+        pe = d.get("pe") or {}
+        if aname in PROXY_DLL_NAMES or pe.get("cheat_keywords") or pe.get("injection_apis") or pe.get("packers"):
+            seen.add(key)
+            out.append(_mk(
+                f"Suspicious staged 3rd-party DLL: {d.get('name')}",
+                f"Unsigned DLL staged at '{apath}' (proxy={aname in PROXY_DLL_NAMES}, pe_hits={pe.get('cheat_keywords') or pe.get('packers')}).",
+                apath, [art.id], location=apath, confidence=0.75,
+                publisher=d.get("publisher") or "",
+            ))
+    return out
+
+
+# ==========================================================================
+# Static PE / Free Fire Panel Binary Analysis
+# ==========================================================================
+
+def _evidence_for_path(snap: HostSnapshot, path: str) -> tuple[ProcessView | str, List[str], bool | None, str, str]:
+    low = (path or "").lower()
+    view = snap.find_process_by_path(low)
+    ev_ids: List[str] = []
+    signed: bool | None = view.signed if view else None
+    pub = view.publisher if view else ""
+    sha = view.sha256 if view else ""
+    if view:
+        ev_ids.extend(view.evidence_ids)
+    sig = snap.signatures.get(low)
+    if sig:
+        ev_ids.append(sig.id)
+        if signed is None:
+            signed = sig.data.get("chain_valid")
+        if not pub:
+            pub = sig.data.get("publisher") or ""
+        if not sha:
+            sha = sig.data.get("sha256") or sig.hash_sha256 or ""
+    for art in snap.artifacts:
+        if art.data.get("artifact") == "staged_binary" and (art.data.get("path") or "").lower() == low:
+            ev_ids.append(art.id)
+            if signed is None:
+                signed = art.data.get("signed")
+            if not pub:
+                pub = art.data.get("publisher") or ""
+            if not sha:
+                sha = art.data.get("sha256") or art.hash_sha256 or ""
+    return (view or path), list(dict.fromkeys(ev_ids)), signed, pub, sha
+
+
+@rule(
+    "DE-PE-001", "Packed, high-entropy, or PyInstaller-bundled unsigned binary",
+    "file_integrity", 6.0, 0.75,
+    what="An unsigned EXE/DLL exhibits packer/protector sections (UPX/VMProtect/Themida/Enigma), PyInstaller bundling, or high section entropy (>=7.2).",
+    where="Static PE header and section analysis.",
+    evidence="Signature / staged binary PE inspection evidence.",
+    risk="Medium-high: Free Fire panel EXEs are routinely packed with UPX, VMProtect, ConfuserEx, or PyInstaller.",
+)
+def packed_unsigned_pe(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for path, pe in snap.pe_files.items():
+        if not pe.get("is_pe"):
+            continue
+        packers = pe.get("packers") or []
+        high_ent = pe.get("high_entropy_sections") or []
+        if not packers and not high_ent:
+            continue
+        target, ev_ids, signed, pub, sha = _evidence_for_path(snap, path)
+        if signed is True or not ev_ids:
+            continue
+        details = []
+        if packers:
+            details.append("packers=" + ",".join(packers))
+        if high_ent:
+            details.append("entropy=" + ",".join(high_ent[:3]))
+        out.append(_mk(
+            f"Packed/obfuscated unsigned binary: {os.path.basename(path)}",
+            f"'{path}' ({'; '.join(details)}).",
+            target, ev_ids, location=path, confidence=0.8 if packers else 0.7,
+            include_publisher=isinstance(target, ProcessView), sha256=sha, publisher=pub,
+        ))
+    return out
+
+
+@rule(
+    "DE-PE-002", "PE imports injection/memory APIs, cheat keywords, or masquerades",
+    "file_integrity", 7.5, 0.8,
+    what="An unsigned EXE/DLL imports process-injection/memory-manipulation APIs, contains Free Fire panel/cheat indicators, or masquerades OriginalFilename.",
+    where="Static PE import table, VersionInfo, and string metadata.",
+    evidence="Signature / staged binary PE inspection evidence.",
+    risk="High: direct static fingerprint of external memory panels, DLL injectors, or disguised loaders.",
+)
+def suspicious_pe_capabilities(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for path, pe in snap.pe_files.items():
+        if not pe.get("is_pe"):
+            continue
+        target, ev_ids, signed, pub, sha = _evidence_for_path(snap, path)
+        if signed is True or not ev_ids:
+            continue
+        mem_rw = set(pe.get("memory_rw_apis") or [])
+        inj = pe.get("injection_apis") or []
+        inp = pe.get("input_hook_apis") or []
+        kw = pe.get("cheat_keywords") or []
+        masq = pe.get("masquerade_original") or ""
+
+        has_write = bool(mem_rw & {"WriteProcessMemory", "NtWriteVirtualMemory", "VirtualAllocEx"})
+        has_rw_input = bool(mem_rw & {"ReadProcessMemory", "NtReadVirtualMemory", "OpenProcess"}) and bool(inp)
+        signals = []
+        if masq:
+            signals.append(f"masquerades OriginalFilename='{masq}'")
+        if kw:
+            signals.append("keywords=" + ",".join(kw[:5]))
+        if inj:
+            signals.append("injection_apis=" + ",".join(inj[:4]))
+        if has_write or has_rw_input:
+            signals.append("memory_apis=" + ",".join(sorted(mem_rw)[:4]))
+        if not signals:
+            continue
+
+        conf = 0.9 if (masq or len(kw) >= 2 or (kw and (has_write or inj))) else 0.8 if (kw or inj) else 0.72
+        sev = 8.5 if (masq or (kw and (has_write or inj))) else 7.5
+        ind = _mk(
+            f"Suspicious panel/cheat PE traits: {os.path.basename(path)}",
+            f"'{path}' — {'; '.join(signals)}.",
+            target, ev_ids, location=path, confidence=conf,
+            include_publisher=isinstance(target, ProcessView), sha256=sha, publisher=pub,
+        )
+        ind.severity = sev
+        out.append(ind)
     return out
 
 
@@ -253,7 +571,7 @@ def module_from_writable_shared(snap: HostSnapshot, policy: Policy) -> List[Indi
     what="MEM_PRIVATE region with execute protection — classic shellcode/injected-code shape.",
     where="Virtual memory region metadata of the protected process.",
     evidence="Memory region evidence (base/size/state/protect).",
-    risk="High for a protected game (JIT engines normally use image-backed or RW→RX transitions).",
+    risk="High for a protected game/emulator (JIT engines normally use image-backed or RW→RX transitions).",
 )
 def rwx_private_memory(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
@@ -298,22 +616,22 @@ def thread_start_outside_image(snap: HostSnapshot, policy: Policy) -> List[Indic
 @rule(
     "DE-SIG-001", "Broken/tampered Authenticode signature",
     "signature", 8.0, 0.9,
-    what="Signature validation failed (HashMismatch/NotSigned-on-expected/revoked) for a running image.",
+    what="Signature validation failed (HashMismatch/NotTrusted/Revoked) for a running image.",
     where="Authenticode verification result for the file path.",
     evidence="Signature evidence (status, publisher, chain validity).",
     risk="High: a *broken* signature (vs. absent) usually means a modified binary.",
 )
 def broken_signature(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
-    bad_states = ("HashMismatch", "UnknownError", "NotSigned")
     for path, ev in snap.signatures.items():
         status = ev.data.get("status") or ""
-        if status in ("HashMismatch", "UnknownError"):
+        if status in ("HashMismatch", "NotTrusted", "Revoked"):
             view = snap.find_process_by_path(path) or path
             out.append(_mk(
                 f"Signature integrity failure: {path.rsplit(chr(92), 1)[-1]}",
                 f"Authenticode status '{status}' for '{path}'.",
                 view, [ev.id], location=path, confidence=0.9,
+                publisher=ev.data.get("publisher") or "",
             ))
     return out
 
@@ -334,17 +652,18 @@ def bad_driver_signature(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     for drv in snap.drivers:
         d = drv.data
-        status = d.get("signature_status") or ("" if d.get("signed") else "NotSigned")
-        if d.get("signed") is False or status in ("HashMismatch", "NotSigned"):
+        status = d.get("signature_status") or ""
+        if d.get("signed") is False or status in ("HashMismatch", "NotSigned", "NotTrusted", "Revoked"):
             ci_events = [e.id for e in snap.events
                          if e.data.get("channel", "").startswith("Microsoft-Windows-CodeIntegrity")
                          and str(e.data.get("event_id")) in ("3033", "3034")
                          and (d.get("image_path") or "").lower() in str(e.data.get("fields")).lower()]
             out.append(_mk(
                 f"Driver signature failure: {d.get('name')}",
-                f"'{d.get('image_path')}' status='{status or 'unknown'}', state={d.get('state')}.",
+                f"'{d.get('image_path')}' status='{status or 'NotSigned'}', state={d.get('state')}.",
                 d.get("image_path") or "", [drv.id] + ci_events,
                 location=d.get("image_path") or "", confidence=0.9,
+                publisher=d.get("publisher") or "",
             ))
     return out
 
@@ -367,6 +686,7 @@ def service_in_writable_path(snap: HostSnapshot, policy: Policy) -> List[Indicat
                 f"Suspicious service: {d.get('name')}",
                 f"Service '{d.get('name')}' runs '{path}' (start={d.get('start')}, user={d.get('user')}).",
                 path, [svc.id] + _sig_evidence_ids(snap, path), location=path, confidence=0.8,
+                publisher=d.get("publisher") or "",
             ))
     return out
 
@@ -499,7 +819,7 @@ def appinit_dlls(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     what="A process whose binary is unsigned or staged in a temp dir holds an ESTABLISHED connection.",
     where="TCP connection table joined with process + signature data.",
     evidence="Network evidence + process + signature evidence.",
-    risk="Medium-high: C2 for loaders; benign portable tools can false-positive → dampening applied.",
+    risk="Medium-high: C2/auth server for panel loaders; benign portable tools can false-positive → dampening applied.",
 )
 def suspicious_network(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
@@ -508,15 +828,15 @@ def suspicious_network(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
             continue
         staged = _in_writable_shared(view.path)
         if view.signed is False or staged:
-            established = [n for n in view.network if n.data.get("state") == "ESTABLISHED"
-                           and not str(n.data.get("remote", "")).startswith(("127.", "0.0.0.0"))]
+            established = [n for n in view.network if str(n.data.get("state", "")).upper() == "ESTABLISHED"
+                           and not str(n.data.get("remote", "")).startswith(("127.", "0.0.0.0", "::1"))]
             if established:
                 remotes = ", ".join(n.data.get("remote", "") for n in established[:3])
                 out.append(_mk(
                     f"Outbound connection from {'staged' if staged else 'unsigned'} process {view.name}",
                     f"'{view.path}' → {remotes}.",
                     view, view.evidence_ids + [n.id for n in established],
-                    location=remotes, confidence=0.7,
+                    location=remotes, confidence=0.7, include_publisher=True,
                 ))
     return out
 
@@ -528,20 +848,20 @@ def suspicious_network(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 @rule(
     "DE-TEL-001", "CreateRemoteThread into the protected process",
     "telemetry", 9.0, 0.85,
-    what="Sysmon EID 8: another process created a thread inside the protected game.",
+    what="Sysmon EID 8: another process created a thread inside the protected game/emulator.",
     where="Microsoft-Windows-Sysmon/Operational.",
     evidence="Event evidence (EID 8) with source/target images.",
     risk="Very high: the canonical DLL/shellcode injection signal.",
 )
 def sysmon_remote_thread(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
-    protected_paths = {p.path.lower() for p in snap.protected_processes()}
+    protected_paths = {p.path.lower() for p in snap.protected_processes() if p.path}
     for ev in snap.events:
         if ev.data.get("event_id") != 8 or "Sysmon" not in ev.source:
             continue
         fields = ev.data.get("fields") or {}
         target = (fields.get("TargetImage") or "").lower()
-        if target in protected_paths:
+        if target in protected_paths or policy.is_protected_name(target):
             out.append(_mk(
                 f"Remote thread into protected process from {str(fields.get('SourceImage','')).rsplit(chr(92),1)[-1]}",
                 f"{fields.get('SourceImage')} → {fields.get('TargetImage')} "
@@ -555,29 +875,29 @@ def sysmon_remote_thread(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 @rule(
     "DE-TEL-002", "High-rights process access to the protected process",
     "telemetry", 7.0, 0.7,
-    what="Sysmon EID 10: a process opened the game with VM_WRITE/ALL_ACCESS rights.",
+    what="Sysmon EID 10: a process opened the game/emulator with VM_WRITE/ALL_ACCESS/VM_OPERATION rights.",
     where="Microsoft-Windows-Sysmon/Operational.",
     evidence="Event evidence (EID 10) GrantedAccess.",
-    risk="High: write access to game memory is the cheat primitive.",
+    risk="High: write access to game/emulator memory is the cheat primitive.",
 )
 def sysmon_process_access(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
-    protected_paths = {p.path.lower() for p in snap.protected_processes()}
+    protected_paths = {p.path.lower() for p in snap.protected_processes() if p.path}
     write_bits = (0x1FFFFF, 0x1F0FFF, 0x0020, 0x0800 | 0x0020)
     for ev in snap.events:
         if ev.data.get("event_id") != 10 or "Sysmon" not in ev.source:
             continue
         fields = ev.data.get("fields") or {}
         target = (fields.get("TargetImage") or "").lower()
-        if target not in protected_paths:
+        if target not in protected_paths and not policy.is_protected_name(target):
             continue
         try:
             granted = int(str(fields.get("GrantedAccess", "0")), 16)
         except ValueError:
             granted = 0
-        if granted in write_bits or granted & 0x0020:
+        if granted in write_bits or (granted & 0x0020) or (granted & 0x0008 and granted & 0x0010):
             out.append(_mk(
-                f"Write-capable handle on protected process by {str(fields.get('SourceImage','')).rsplit(chr(92),1)[-1]}",
+                f"Write/memory handle on protected process by {str(fields.get('SourceImage','')).rsplit(chr(92),1)[-1]}",
                 f"GrantedAccess={fields.get('GrantedAccess')} from {fields.get('SourceImage')}.",
                 fields.get("TargetImage") or "", [ev.id], confidence=0.7,
             ))
@@ -587,30 +907,82 @@ def sysmon_process_access(snap: HostSnapshot, policy: Policy) -> List[Indicator]
 @rule(
     "DE-TEL-003", "Defender detection references an observed binary",
     "telemetry", 8.0, 0.8,
-    what="Microsoft Defender flagged a path that also appears in our process/persistence evidence.",
+    what="Microsoft Defender flagged a path that also appears in our process/service/persistence/artifact evidence.",
     where="Defender Operational / Get-MpThreatDetection.",
-    evidence="Defender detection evidence + matching process/persistence evidence.",
+    evidence="Defender detection evidence + matching process/service/persistence/artifact evidence.",
     risk="High: independent security product corroborates our findings.",
 )
 def defender_corroboration(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
+    observed_paths = {v.path.lower() for v in snap.processes.values() if v.path}
+    observed_paths |= {(s.data.get("image_path") or "").lower() for s in snap.services if s.data.get("image_path")}
+    observed_paths |= {(a.data.get("path") or "").lower() for a in snap.artifacts if a.data.get("path")}
+    observed_paths |= {(p.process_path or "").lower() for p in snap.persistence if p.process_path}
+
     for ev in snap.defender:
         if ev.data.get("component") != "defender_detection":
             continue
-        path = ev.data.get("path") or ""
-        if not path:
+        raw_path = ev.data.get("path") or ""
+        if not raw_path:
             continue
-        view = snap.find_process_by_path(path)
-        out.append(_mk(
-            f"Defender detection overlaps observed artifact: {ev.data.get('threat')}",
-            f"Defender flagged '{path}' (action={ev.data.get('action')}).",
-            view or path, [ev.id], location=path, confidence=0.8,
-        ))
+        candidates = [p.strip().lower() for p in raw_path.split(";") if p.strip()]
+        matched_ids = [ev.id]
+        for cand in candidates:
+            # Defender prefixes resources with file:_C:\... or containerfile:...
+            norm = cand.split(":", 1)[-1].lstrip("_") if cand.startswith(("file:", "containerfile:")) else cand
+            if norm in observed_paths or any(norm.endswith(op) or op in norm for op in observed_paths if op):
+                view = snap.find_process_by_path(norm)
+                if view:
+                    matched_ids.extend(view.evidence_ids)
+                out.append(_mk(
+                    f"Defender detection overlaps observed artifact: {ev.data.get('threat')}",
+                    f"Defender flagged '{raw_path}' (action={ev.data.get('action')}).",
+                    view or norm, matched_ids, location=norm, confidence=0.85,
+                ))
+                break
+    return out
+
+
+@rule(
+    "DE-DEF-001", "Microsoft Defender exclusion on user-writable path or executable extension",
+    "telemetry", 7.0, 0.85,
+    what="Windows Defender excludes Downloads, Desktop, Temp, Public, drive roots, or .exe/.dll extensions from scanning.",
+    where="Get-MpPreference / HKLM\\...\\Windows Defender\\Exclusions.",
+    evidence="Defender exclusion telemetry evidence.",
+    risk="High: Free Fire panel loaders routinely instruct users to add Defender exclusions for Downloads/Temp/.exe.",
+)
+def defender_suspicious_exclusion(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "defender_exclusion":
+            continue
+        kind = ev.data.get("exclusion_kind") or ""
+        val = (ev.data.get("value") or "").strip()
+        low = val.lower()
+        suspicious = False
+        if kind == "extension" and low.lstrip(".") in ("exe", "dll", "sys", "bat", "ps1"):
+            suspicious = True
+        elif kind in ("path", "process"):
+            low_dir = low.rstrip("\\") + "\\"
+            if (
+                _in_writable_shared(low_dir)
+                or _in_user_drop_dir(low_dir)
+                or "\\appdata\\" in low_dir
+                or low in ("c:\\", "d:\\", "e:\\", "c:", "d:", "*")
+                or SUSPICIOUS_TOOL_NAME_RE.search(low)
+            ):
+                suspicious = True
+        if suspicious:
+            out.append(_mk(
+                f"Risky Defender {kind} exclusion: {val}",
+                f"Defender excludes '{val}' from inspection.",
+                val, [ev.id], location=val, confidence=0.85,
+            ))
     return out
 
 
 # ==========================================================================
-# Offline artifact corroboration
+# Offline / forensic artifact corroboration
 # ==========================================================================
 
 @rule(
@@ -644,4 +1016,40 @@ def prefetch_execution(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
                 f"'{path}' has a Prefetch record (run_count={pf.data.get('run_count')}).",
                 path, [pf.id], location=str(pf.data.get("file")), confidence=0.8,
             ))
+    return out
+
+
+@rule(
+    "DE-FILE-002", "Forensic trace of deleted or suspicious 3rd-party tool",
+    "file_integrity", 6.5, 0.8,
+    what="Prefetch, BAM, or UserAssist shows execution of a binary from a staging/user directory that was later deleted, or matches cheat/panel naming.",
+    where="Prefetch / BAM / UserAssist forensic artifacts.",
+    evidence="Artifact execution record (path, run count, on-disk presence).",
+    risk="High: catches Free Fire panel EXEs executed and deleted right before inspection.",
+)
+def forensic_deleted_or_cheat_trace(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for art in snap.artifacts:
+        akind = art.data.get("artifact") or ""
+        if akind not in ("prefetch", "bam", "userassist"):
+            continue
+        apath = art.data.get("path") or ""
+        exe = art.data.get("executable") or os.path.basename(apath)
+        exists = art.data.get("exists_on_disk")
+        key = (apath or exe).lower()
+        if not key or key in seen:
+            continue
+        name_hit = bool(SUSPICIOUS_TOOL_NAME_RE.search(apath or exe))
+        deleted_staged = (exists is False) and (_in_writable_shared(apath) or _in_user_drop_dir(apath))
+        if not name_hit and not deleted_staged:
+            continue
+        seen.add(key)
+        reason = "suspicious panel/cheat tool name" if name_hit else "executed from user/staging dir and deleted"
+        out.append(_mk(
+            f"Forensic execution trace ({akind}): {exe}",
+            f"'{apath or exe}' recorded in {akind} ({reason}, exists_on_disk={exists}).",
+            apath or exe, [art.id], location=apath or exe,
+            confidence=0.85 if (name_hit and deleted_staged) else 0.8,
+        ))
     return out

@@ -1,6 +1,7 @@
 """Collector registry — the single place where the pipeline learns which data
 sources exist. Order matters: earlier collectors populate ``ctx.shared`` for
-later ones (processes → modules → signatures → memory …)."""
+later ones (processes → modules → services → drivers → overlays → signatures →
+memory …)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from .eventlog import EventLogCollector
 from .memory import MemoryCollector
 from .modules import ModuleCollector
 from .network import NetworkCollector
+from .overlays import OverlayCollector
 from .persistence import RegistryPersistenceCollector
 from .processes import ProcessCollector
 from .scheduled_tasks import ScheduledTaskCollector
@@ -28,13 +30,14 @@ def all_collectors() -> List[Collector]:
     return [
         ProcessCollector(),
         ModuleCollector(),
+        ServiceCollector(),
+        DriverCollector(),
+        OverlayCollector(),
         SignatureCollector(),
         MemoryCollector(),
         RegistryPersistenceCollector(),
-        ServiceCollector(),
         ScheduledTaskCollector(),
         WmiSubscriptionCollector(),
-        DriverCollector(),
         NetworkCollector(),
         DefenderCollector(),
         SysmonCollector(),

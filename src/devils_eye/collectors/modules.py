@@ -3,8 +3,9 @@
 Enumerating modules of every process requires PROCESS_QUERY_INFORMATION +
 PROCESS_VM_READ on each — expensive and rights-sensitive. Strategy:
 
-* enumerate modules for *protected* processes and *shortlisted* processes
-  (unsigned / suspicious path / user config) up to ``max_processes_deep``;
+* enumerate modules for *protected* processes (emulators/games), *staged*
+  processes (Downloads/Desktop/Temp/AppData/_MEI), and *3rd-party non-OS*
+  processes up to ``max_processes_deep``;
 * PowerShell ``Get-Process -Module`` is the read-only backend.
 """
 
@@ -15,7 +16,7 @@ from typing import List
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import powershell_json
+from .helpers import expand_windows_path, powershell_json
 
 # Kernel-provided modules that legitimately load from System32 — used by the
 # masquerade rule; keep this list short and conservative.
@@ -24,10 +25,15 @@ KNOWN_SYSTEM_MODULES = {
     "advapi32.dll", "ole32.dll", "shell32.dll", "ws2_32.dll", "crypt32.dll",
 }
 
+STAGING_PATH_FRAGMENTS = (
+    "\\temp\\", "\\users\\public\\", "\\appdata\\", "\\downloads\\",
+    "\\desktop\\", "\\documents\\", "\\_mei", "\\programdata\\",
+)
+
 
 class ModuleCollector(Collector):
     name = "modules"
-    description = "Loaded module inventory for protected/shortlisted processes"
+    description = "Loaded module inventory for protected/3rd-party processes"
     weight = 1.0
     sources = [
         "Process module list (EnumProcessModules)",
@@ -43,18 +49,20 @@ class ModuleCollector(Collector):
         if not targets:
             r.metrics = {"note": "no protected/shortlisted processes running"}
             return r
-        budget = int(ctx.policy.get("max_processes_deep", 40))
+        budget = int(ctx.policy.get("max_processes_deep", 50))
         for proc in targets[:budget]:
             rows = powershell_json(
-                f"(Get-Process -Id {proc['pid']} -ErrorAction SilentlyContinue).Modules | "
-                "Select-Object FileName,ModuleName,BaseAddress,ModuleMemorySize | "
-                "ConvertTo-Json -Depth 4",
+                f"$p = Get-Process -Id {int(proc['pid'])} -ErrorAction SilentlyContinue; "
+                "if ($p) { try { $p.Modules | ForEach-Object { "
+                "[pscustomobject]@{ FileName=$_.FileName; ModuleName=$_.ModuleName; "
+                "BaseAddress=('0x' + $_.BaseAddress.ToString('X')); "
+                "ModuleMemorySize=[int64]$_.ModuleMemorySize } } } catch {} }",
                 timeout=30,
             )
             if rows is None:
-                r.errors.append(f"module enumeration denied for pid {proc['pid']}")
                 continue
             for m in rows:
+                mpath = expand_windows_path(m.get("FileName") or "")
                 r.evidences.append(
                     Evidence(
                         kind="module",
@@ -65,7 +73,7 @@ class ModuleCollector(Collector):
                         data={
                             "pid": proc["pid"],
                             "process_path": proc.get("path") or "",
-                            "module_path": m.get("FileName") or "",
+                            "module_path": mpath,
                             "name": m.get("ModuleName") or "",
                             "base": m.get("BaseAddress") or "",
                             "size": m.get("ModuleMemorySize"),
@@ -74,27 +82,33 @@ class ModuleCollector(Collector):
                         },
                     )
                 )
-        r.metrics = {"targets": len(targets), "modules": len(r.evidences)}
+        ctx.shared["modules"] = [e.data for e in r.evidences]
+        r.metrics = {"targets": min(len(targets), budget), "modules": len(r.evidences)}
         return r
 
     # ------------------------------------------------------------------
     def _select_targets(self, ctx: PipelineContext) -> List[dict]:
         procs = ctx.shared.get("processes") or []
         targets, seen = [], set()
-        # 1) protected processes always
+        # 1) protected processes (Free Fire emulators + games) always first
         for p in procs:
             name = (p.get("name") or "").lower()
             if ctx.policy.is_protected_name(name) and p["pid"] not in seen:
                 targets.append(p)
                 seen.add(p["pid"])
-        # 2) suspicious candidates: temp/public paths, unsigned (if known)
+        # 2) suspicious staging / user-directory executables
         for p in procs:
             path = (p.get("path") or "").lower()
-            suspicious = any(
-                frag in path
-                for frag in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp", "\\desktop\\")
-            )
-            if suspicious and p["pid"] not in seen:
+            if path and any(frag in path for frag in STAGING_PATH_FRAGMENTS) and p["pid"] not in seen:
                 targets.append(p)
                 seen.add(p["pid"])
+        # 3) remaining 3rd-party non-OS executables
+        if ctx.policy.get("third_party_deep_scan", True):
+            for p in procs:
+                path = (p.get("path") or "").lower()
+                if not path or p["pid"] in seen:
+                    continue
+                if not path.startswith("c:\\windows\\"):
+                    targets.append(p)
+                    seen.add(p["pid"])
         return targets

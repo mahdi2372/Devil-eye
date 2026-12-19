@@ -14,10 +14,11 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
-from ..core.config import Policy
+from .. import __version__
+from ..core.config import Policy, find_bundled
 from ..pipeline.orchestrator import Orchestrator
 
-UI_DIR = Path(__file__).resolve().parents[1] / "ui" / "static"
+UI_DIR = find_bundled("devils_eye", "ui", "static") or (Path(__file__).resolve().parents[1] / "ui" / "static")
 
 
 class DashboardState:
@@ -46,7 +47,7 @@ class DashboardState:
 
 def make_handler(state: DashboardState):
     class Handler(BaseHTTPRequestHandler):
-        server_version = "DevilsEye/0.1"
+        server_version = f"DevilsEye/{__version__}"
 
         # ---------------- helpers ----------------
         def _json(self, obj, code=200):
@@ -101,11 +102,15 @@ def make_handler(state: DashboardState):
                     rows = store.query("SELECT * FROM indicators WHERE scan_id=? AND suppressed=1", (scan_id,))
                     return self._json(rows)
                 if p == "/api/evidence":
-                    subject = (qs.get("subject") or [""])[0].lower()
+                    subject = (qs.get("subject") or [""])[0].strip().lower()
                     if subject:
+                        like = f"%{subject}%"
                         rows = store.query(
-                            "SELECT * FROM evidence WHERE scan_id=? AND lower(process_path)=?",
-                            (scan_id, subject))
+                            "SELECT * FROM evidence WHERE scan_id=? AND ("
+                            "lower(process_path)=? OR lower(hash_sha256)=? "
+                            "OR lower(process_path) LIKE ? OR lower(data_json) LIKE ?)",
+                            (scan_id, subject, subject, like, like),
+                        )
                     else:
                         rows = store.query("SELECT * FROM evidence WHERE scan_id=?", (scan_id,))
                     for r in rows:

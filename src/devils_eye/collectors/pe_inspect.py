@@ -1,0 +1,315 @@
+"""Read-only static PE (Portable Executable) inspector.
+
+Pure Python (stdlib-only) analyzer for Windows EXE/DLL binaries. Extracts
+metadata used by detection rules to catch packed loaders, memory-injection
+panels, Free Fire emulator cheat tools, and masquerading binaries without
+executing anything or touching process memory.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import struct
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+PACKER_SECTION_HINTS = {
+    "upx0": "UPX",
+    "upx1": "UPX",
+    "upx2": "UPX",
+    ".vmp0": "VMProtect",
+    ".vmp1": "VMProtect",
+    ".vmp2": "VMProtect",
+    ".themida": "Themida",
+    ".winlice": "Themida/WinLicense",
+    ".enigma1": "Enigma",
+    ".enigma2": "Enigma",
+    ".aspack": "ASPack",
+    ".adata": "ASPack",
+    ".nsp0": "NsPack",
+    ".nsp1": "NsPack",
+    ".petite": "Petite",
+    ".packed": "GenericPacker",
+    "confuser": "ConfuserEx",
+}
+
+MEMORY_RW_APIS = {
+    "OpenProcess",
+    "NtOpenProcess",
+    "ReadProcessMemory",
+    "NtReadVirtualMemory",
+    "WriteProcessMemory",
+    "NtWriteVirtualMemory",
+    "VirtualAllocEx",
+    "VirtualProtectEx",
+}
+
+INJECTION_APIS = {
+    "CreateRemoteThread",
+    "CreateRemoteThreadEx",
+    "NtCreateThreadEx",
+    "RtlCreateUserThread",
+    "QueueUserAPC",
+    "SetThreadContext",
+    "SetWindowsHookExA",
+    "SetWindowsHookExW",
+}
+
+INPUT_HOOK_APIS = {
+    "GetAsyncKeyState",
+    "mouse_event",
+    "SendInput",
+    "keybd_event",
+}
+
+CHEAT_STRING_PATTERNS = [
+    ("libil2cpp", re.compile(rb"libil2cpp", re.I)),
+    ("hd-player", re.compile(rb"hd-player\.exe", re.I)),
+    ("dnplayer", re.compile(rb"dnplayer\.exe", re.I)),
+    ("freefire", re.compile(rb"free\s*fire", re.I)),
+    ("aimbot", re.compile(rb"\baimbot\b", re.I)),
+    ("headshot", re.compile(rb"\bheadshot\b", re.I)),
+    ("aimfov", re.compile(rb"\baim\s*fov\b|\baimfov\b", re.I)),
+    ("norecoil", re.compile(rb"\bno\s*recoil\b|\bnorecoil\b", re.I)),
+    ("chams", re.compile(rb"\bchams\b", re.I)),
+    ("wallhack", re.compile(rb"\bwallhack\b", re.I)),
+    ("magic_bullet", re.compile(rb"magic\s*bullet", re.I)),
+    ("aob_scan", re.compile(rb"\baob\s*scan\b|\baobscan\b", re.I)),
+    ("antiban", re.compile(rb"\banti[-_ ]?ban\b", re.I)),
+    ("ff_panel", re.compile(rb"\bff\s*panel\b|\bpanel\s*vip\b|\bxiter\b|\bffh4x\b", re.I)),
+    ("speedhack", re.compile(rb"\bspeed\s*hack\b|\bspeedhack\b", re.I)),
+    ("imgui", re.compile(rb"imgui\.ini|dear imgui", re.I)),
+]
+
+KNOWN_MASQUERADE_ORIGINALS = {
+    "svchost.exe", "lsass.exe", "csrss.exe", "services.exe", "winlogon.exe",
+    "explorer.exe", "rundll32.exe", "cmd.exe", "conhost.exe", "taskhostw.exe",
+    "runtimebroker.exe", "smartscreen.exe", "hd-player.exe", "dnplayer.exe",
+}
+
+PROXY_DLL_NAMES = {
+    "version.dll", "winmm.dll", "d3d9.dll", "d3d11.dll", "dxgi.dll",
+    "xinput1_3.dll", "xinput1_4.dll", "dbghelp.dll", "dwmapi.dll",
+    "wtsapi32.dll", "msimg32.dll", "uxtheme.dll", "imgui.dll",
+}
+
+
+def _shannon_entropy(data: bytes) -> float:
+    if not data:
+        return 0.0
+    counts = Counter(data)
+    total = len(data)
+    return -sum((c / total) * math.log2(c / total) for c in counts.values())
+
+
+def _rva_to_offset(rva: int, sections: List[Tuple[int, int, int, int]]) -> Optional[int]:
+    for vaddr, vsize, raw_ptr, raw_size in sections:
+        span = max(vsize, raw_size)
+        if vaddr <= rva < vaddr + span:
+            off = raw_ptr + (rva - vaddr)
+            return off if off >= 0 else None
+    return None
+
+
+def _read_cstr(blob: bytes, offset: int, limit: int = 128) -> str:
+    if offset < 0 or offset >= len(blob):
+        return ""
+    end = blob.find(b"\x00", offset, min(len(blob), offset + limit))
+    if end == -1:
+        end = min(len(blob), offset + limit)
+    return blob[offset:end].decode("ascii", "replace")
+
+
+def _extract_version_strings(blob: bytes) -> Dict[str, str]:
+    """Best-effort UTF-16LE VersionInfo key/value extraction without full resource walk."""
+    out: Dict[str, str] = {}
+    for key in ("OriginalFilename", "FileDescription", "ProductName", "CompanyName"):
+        marker = key.encode("utf-16le") + b"\x00\x00"
+        idx = blob.find(marker)
+        if idx == -1:
+            continue
+        pos = idx + len(marker)
+        # Skip 2-byte alignment padding / null words up to 6 bytes
+        while pos < min(len(blob) - 2, idx + len(marker) + 6) and blob[pos:pos + 2] == b"\x00\x00":
+            pos += 2
+        end = pos
+        while end + 1 < min(len(blob), pos + 160):
+            if blob[end:end + 2] == b"\x00\x00":
+                break
+            end += 2
+        val = blob[pos:end].decode("utf-16le", "ignore").strip()
+        if val and all(ch.isprintable() for ch in val):
+            out[key] = val
+    return out
+
+
+def inspect_pe(path: str, max_bytes: int = 8 * 1024 * 1024, scan_strings: bool = True) -> Dict[str, Any]:
+    """Parse PE headers, sections, entropy, imports, packers, and cheat keywords."""
+    info: Dict[str, Any] = {
+        "is_pe": False,
+        "is_dll": False,
+        "is_dotnet": False,
+        "arch": "",
+        "packers": [],
+        "max_entropy": 0.0,
+        "high_entropy_sections": [],
+        "pyinstaller": False,
+        "memory_rw_apis": [],
+        "injection_apis": [],
+        "input_hook_apis": [],
+        "cheat_keywords": [],
+        "version_info": {},
+        "masquerade_original": "",
+        "size": 0,
+    }
+    try:
+        p = Path(path)
+        if not p.is_file():
+            return info
+        st_size = p.stat().st_size
+        info["size"] = st_size
+        if st_size < 128:
+            return info
+        with open(p, "rb") as fh:
+            blob = fh.read(max_bytes)
+            tail = b""
+            if st_size > max_bytes:
+                fh.seek(max(0, st_size - 65536))
+                tail = fh.read(65536)
+            else:
+                tail = blob[-65536:]
+    except OSError:
+        return info
+
+    if len(blob) < 64 or blob[0:2] != b"MZ":
+        return info
+    pe_off = struct.unpack_from("<I", blob, 0x3C)[0]
+    if pe_off + 24 > len(blob) or blob[pe_off:pe_off + 4] != b"PE\x00\x00":
+        return info
+
+    info["is_pe"] = True
+    machine, num_sections, _ts, _sym, _nsym, opt_size, chars = struct.unpack_from(
+        "<HHIIIHH", blob, pe_off + 4
+    )
+    info["is_dll"] = bool(chars & 0x2000)
+    info["arch"] = {0x14C: "x86", 0x8664: "x64", 0xAA64: "arm64"}.get(machine, hex(machine))
+
+    opt_off = pe_off + 24
+    if opt_off + opt_size > len(blob) or opt_size < 2:
+        return info
+    magic = struct.unpack_from("<H", blob, opt_off)[0]
+    is_pe64 = magic == 0x20B
+
+    # Data directories: Import (index 1), CLR Runtime (index 14)
+    dd_off = opt_off + (112 if is_pe64 else 96)
+    import_rva = 0
+    if dd_off + 16 <= opt_off + opt_size:
+        import_rva = struct.unpack_from("<I", blob, dd_off + 8)[0]
+    if dd_off + 15 * 8 <= opt_off + opt_size:
+        clr_rva, clr_size = struct.unpack_from("<II", blob, dd_off + 14 * 8)
+        info["is_dotnet"] = bool(clr_rva and clr_size)
+
+    # Section headers
+    sec_off = opt_off + opt_size
+    sections: List[Tuple[int, int, int, int]] = []
+    packers: List[str] = []
+    high_ent: List[str] = []
+    max_ent = 0.0
+    for i in range(min(num_sections, 64)):
+        off = sec_off + i * 40
+        if off + 40 > len(blob):
+            break
+        raw_name = blob[off:off + 8].split(b"\x00", 1)[0].decode("ascii", "replace")
+        vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<IIII", blob, off + 8)
+        sections.append((vaddr, vsize, raw_ptr, raw_size))
+        low_name = raw_name.lower()
+        for hint, packer in PACKER_SECTION_HINTS.items():
+            if hint in low_name and packer not in packers:
+                packers.append(packer)
+        if raw_ptr and raw_size and raw_ptr < len(blob):
+            sec_bytes = blob[raw_ptr:min(len(blob), raw_ptr + raw_size)]
+            if len(sec_bytes) >= 512:
+                ent = _shannon_entropy(sec_bytes)
+                max_ent = max(max_ent, ent)
+                if ent >= 7.2:
+                    high_ent.append(f"{raw_name or f'sec{i}'}({ent:.2f})")
+
+    info["packers"] = packers
+    info["high_entropy_sections"] = high_ent
+    info["max_entropy"] = round(max_ent, 2)
+
+    # PyInstaller marker in overlay/tail
+    if b"MEI\x0c\x0b\x0a\x0b" in tail or b"PYZ\x00" in blob[:min(len(blob), 4 * 1024 * 1024)]:
+        info["pyinstaller"] = True
+        if "PyInstaller" not in packers:
+            packers.append("PyInstaller")
+
+    # Import table parsing (bounded)
+    mem_rw: List[str] = []
+    inj: List[str] = []
+    inp: List[str] = []
+    if import_rva:
+        imp_off = _rva_to_offset(import_rva, sections)
+        if imp_off is not None:
+            thunk_fmt = "<Q" if is_pe64 else "<I"
+            thunk_step = 8 if is_pe64 else 4
+            ordinal_flag = 1 << 63 if is_pe64 else 1 << 31
+            seen_funcs = 0
+            for idx in range(128):
+                desc = imp_off + idx * 20
+                if desc + 20 > len(blob):
+                    break
+                ilt_rva, _ts, _fwd, name_rva, iat_rva = struct.unpack_from("<IIIII", blob, desc)
+                if not (ilt_rva or name_rva or iat_rva):
+                    break
+                table_rva = ilt_rva or iat_rva
+                table_off = _rva_to_offset(table_rva, sections)
+                if table_off is None:
+                    continue
+                for j in range(512):
+                    if seen_funcs >= 1024 or table_off + j * thunk_step + thunk_step > len(blob):
+                        break
+                    val = struct.unpack_from(thunk_fmt, blob, table_off + j * thunk_step)[0]
+                    if val == 0:
+                        break
+                    if val & ordinal_flag:
+                        continue
+                    hint_off = _rva_to_offset(val & 0x7FFFFFFF, sections)
+                    if hint_off is None or hint_off + 2 >= len(blob):
+                        continue
+                    fname = _read_cstr(blob, hint_off + 2)
+                    seen_funcs += 1
+                    if fname in MEMORY_RW_APIS and fname not in mem_rw:
+                        mem_rw.append(fname)
+                    elif fname in INJECTION_APIS and fname not in inj:
+                        inj.append(fname)
+                    elif fname in INPUT_HOOK_APIS and fname not in inp:
+                        inp.append(fname)
+
+    info["memory_rw_apis"] = mem_rw
+    info["injection_apis"] = inj
+    info["input_hook_apis"] = inp
+
+    # VersionInfo + masquerade check
+    ver = _extract_version_strings(blob)
+    info["version_info"] = ver
+    orig = (ver.get("OriginalFilename") or "").strip().lower()
+    actual = os.path.basename(path).lower()
+    if orig and actual and orig != actual and orig in KNOWN_MASQUERADE_ORIGINALS:
+        info["masquerade_original"] = ver.get("OriginalFilename", "")
+
+    # Keyword scan (only when requested for unsigned/suspicious binaries)
+    if scan_strings:
+        sample = blob[:min(len(blob), 6 * 1024 * 1024)]
+        # Decode UTF-16LE spans cleanly into ASCII-equivalent search buffer too
+        utf16_ascii = sample.replace(b"\x00", b"")
+        hits: List[str] = []
+        for label, pat in CHEAT_STRING_PATTERNS:
+            if pat.search(sample) or pat.search(utf16_ascii):
+                hits.append(label)
+        info["cheat_keywords"] = hits
+
+    return info

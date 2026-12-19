@@ -10,7 +10,7 @@ from __future__ import annotations
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import powershell_json
+from .helpers import expand_windows_path, powershell_json
 
 
 class DriverCollector(Collector):
@@ -30,7 +30,7 @@ class DriverCollector(Collector):
             return r
         rows = powershell_json(
             "Get-CimInstance Win32_SystemDriver | Select-Object Name,DisplayName,"
-            "PathName,State,StartMode,Description | ConvertTo-Json -Depth 4",
+            "PathName,State,StartMode,Description",
             timeout=60,
         )
         if rows is None:
@@ -39,7 +39,7 @@ class DriverCollector(Collector):
             r.availability[0].reason = "driver query failed"
             return r
         for row in rows:
-            path = (row.get("PathName") or "").replace("\\??\\", "")
+            path = expand_windows_path(row.get("PathName") or "")
             r.evidences.append(
                 Evidence(
                     kind="driver",

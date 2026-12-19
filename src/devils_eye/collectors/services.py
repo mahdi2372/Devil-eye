@@ -5,7 +5,7 @@ from __future__ import annotations
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import powershell_json
+from .helpers import expand_windows_path, powershell_json
 
 
 class ServiceCollector(Collector):
@@ -24,7 +24,7 @@ class ServiceCollector(Collector):
             return r
         rows = powershell_json(
             "Get-CimInstance Win32_Service | Select-Object Name,DisplayName,PathName,"
-            "StartMode,State,StartName | ConvertTo-Json -Depth 4",
+            "StartMode,State,StartName",
             timeout=60,
         )
         if rows is None:
@@ -33,7 +33,7 @@ class ServiceCollector(Collector):
             r.availability[0].reason = "WMI service query failed"
             return r
         for row in rows:
-            image = self._clean_path(row.get("PathName") or "")
+            image = expand_windows_path(self._clean_path(row.get("PathName") or ""))
             r.evidences.append(
                 Evidence(
                     kind="service",

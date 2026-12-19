@@ -67,8 +67,9 @@ class ScoringEngine:
         for key, parts in per_subject.items():
             result.subject_scores[key] = round(min(100.0, sum(parts)), 2)
         if result.subject_scores:
-            top = max(result.subject_scores.values())
-            others = sum(v for k, v in result.subject_scores.items() if v != top)
+            top_key = max(result.subject_scores, key=result.subject_scores.__getitem__)
+            top = result.subject_scores[top_key]
+            others = sum(v for k, v in result.subject_scores.items() if k != top_key)
             result.global_score = round(min(100.0, top + 0.15 * others), 2)
         result.top_indicators = sorted(scored, key=lambda i: i.risk_contribution, reverse=True)[:8]
         return result

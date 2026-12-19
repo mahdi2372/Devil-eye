@@ -45,7 +45,7 @@ class SysmonCollector(Collector):
                     state = line.split(":")[-1].strip()
         rows = powershell_json(
             "Get-WinEvent -LogName 'Microsoft-Windows-Sysmon/Operational' -MaxEvents 5 "
-            "-ErrorAction Stop | Select-Object Id,TimeCreated | ConvertTo-Json -Depth 3",
+            "-ErrorAction Stop | Select-Object Id,TimeCreated",
             timeout=20,
         )
         channel_ok = rows is not None

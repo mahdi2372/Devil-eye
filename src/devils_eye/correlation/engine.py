@@ -95,4 +95,26 @@ class CorrelationEngine:
                 p = (ev.data.get("fields") or {}).get(key_field)
                 if p:
                     add(p.lower(), f"event:{ev.source}#{ev.data.get('event_id')}")
+        for p, pe in snapshot.pe_files.items():
+            if pe.get("packers") or pe.get("cheat_keywords") or pe.get("injection_apis") or pe.get("memory_rw_apis") or pe.get("masquerade_original"):
+                view = snapshot.find_process_by_path(p)
+                add(view.key if view else p, "pe_analysis")
+        for ov in snapshot.overlays:
+            pp = (ov.data.get("process_path") or ov.process_path or "").lower()
+            view = snapshot.find_process_by_path(pp)
+            add(view.key if view else pp, "overlay_window")
+        for art in snapshot.artifacts:
+            akind = art.data.get("artifact") or ""
+            apath = (art.data.get("path") or art.process_path or "").lower()
+            ash = (art.data.get("sha256") or art.hash_sha256 or "").lower()
+            view = snapshot.find_process_by_path(apath)
+            tkey = view.key if view else (ash or apath)
+            if akind in ("prefetch", "bam", "userassist", "staged_binary") and tkey:
+                add(tkey, f"artifact:{akind}")
+        for df in snapshot.defender:
+            comp = df.data.get("component") or ""
+            if comp in ("defender_detection", "defender_exclusion"):
+                dpath = (df.data.get("path") or df.data.get("value") or df.process_path or "").lower()
+                view = snapshot.find_process_by_path(dpath)
+                add(view.key if view else dpath, f"defender:{comp}")
         return m

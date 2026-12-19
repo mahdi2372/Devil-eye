@@ -8,7 +8,7 @@ Evidence Viewer shows to the operator.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ..core.models import Evidence
 
@@ -29,10 +29,12 @@ class ProcessView:
     publisher: str = ""
     signature_status: str = ""
     protected: bool = False
+    pe_info: Dict[str, Any] = field(default_factory=dict)
     modules: List[Evidence] = field(default_factory=list)
     memory_regions: List[Evidence] = field(default_factory=list)
     threads: List[Evidence] = field(default_factory=list)
     network: List[Evidence] = field(default_factory=list)
+    overlays: List[Evidence] = field(default_factory=list)
     related_events: List[Evidence] = field(default_factory=list)
     evidence_ids: List[str] = field(default_factory=list)
 
@@ -50,6 +52,8 @@ class HostSnapshot:
     wmi_subscriptions: List[Evidence] = field(default_factory=list)
     drivers: List[Evidence] = field(default_factory=list)
     signatures: Dict[str, Evidence] = field(default_factory=dict)   # path.lower()
+    pe_files: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # path.lower()
+    overlays: List[Evidence] = field(default_factory=list)
     events: List[Evidence] = field(default_factory=list)
     artifacts: List[Evidence] = field(default_factory=list)
     defender: List[Evidence] = field(default_factory=list)
@@ -87,6 +91,11 @@ class Normalizer:
                 proc = snap.processes.get(ev.pid or -1)
                 if proc:
                     proc.network.append(ev)
+            elif kind == "overlay":
+                snap.overlays.append(ev)
+                proc = snap.processes.get(ev.pid or -1)
+                if proc:
+                    proc.overlays.append(ev)
             elif kind == "registry":
                 snap.persistence.append(ev)
             elif kind == "service":
@@ -101,16 +110,23 @@ class Normalizer:
                 path = (ev.data.get("path") or ev.process_path or "").lower()
                 if path:
                     snap.signatures[path] = ev
+                    pe = ev.data.get("pe")
+                    if isinstance(pe, dict) and pe.get("is_pe"):
+                        snap.pe_files[path] = pe
             elif kind == "event":
                 snap.events.append(ev)
                 self._attach_event(snap, ev)
             elif kind == "artifact":
                 snap.artifacts.append(ev)
+                pe = ev.data.get("pe")
+                apath = (ev.data.get("path") or ev.process_path or "").lower()
+                if apath and isinstance(pe, dict) and pe.get("is_pe"):
+                    snap.pe_files.setdefault(apath, pe)
             elif kind == "telemetry":
                 snap.defender.append(ev)
             elif kind == "system":
                 snap.system.append(ev)
-        # Pass 2 — join signatures onto processes/modules/services/drivers
+        # Pass 2 — join signatures, SHA-256, and PE metadata
         self._join_signatures(snap)
         return snap
 
@@ -149,27 +165,49 @@ class Normalizer:
                     view.related_events.append(ev)
                 break
 
+    @staticmethod
+    def _sig_bool(status: str) -> Optional[bool]:
+        if status == "Valid":
+            return True
+        if status in ("NotSigned", "HashMismatch", "NotTrusted", "Incompatible"):
+            return False
+        return None
+
     def _join_signatures(self, snap: HostSnapshot) -> None:
         for view in snap.processes.values():
-            sig = snap.signatures.get(view.path.lower())
+            low = view.path.lower()
+            sig = snap.signatures.get(low)
             if sig:
+                status = sig.data.get("status") or ""
                 if view.signature_status == "":
-                    view.signature_status = sig.data.get("status") or ""
+                    view.signature_status = status
                 if not view.publisher:
                     view.publisher = sig.data.get("publisher") or ""
                 if view.signed is None:
-                    view.signed = (sig.data.get("status") == "Valid")
+                    view.signed = self._sig_bool(status)
+                if not view.sha256:
+                    view.sha256 = sig.data.get("sha256") or sig.hash_sha256 or ""
+            if low in snap.pe_files and not view.pe_info:
+                view.pe_info = snap.pe_files[low]
         for ev_list in (snap.services, snap.drivers):
             for ev in ev_list:
                 sig = snap.signatures.get((ev.data.get("image_path") or "").lower())
-                if sig and ev.data.get("signed") is None:
-                    ev.data["signed"] = sig.data.get("status") == "Valid"
-                    ev.data["publisher"] = sig.data.get("publisher") or ""
-                    ev.data["signature_status"] = sig.data.get("status") or ""
+                if sig:
+                    status = sig.data.get("status") or ""
+                    if ev.data.get("signed") is None:
+                        ev.data["signed"] = self._sig_bool(status)
+                        ev.data["publisher"] = sig.data.get("publisher") or ""
+                        ev.data["signature_status"] = status
+                    if not ev.data.get("sha256"):
+                        ev.data["sha256"] = sig.data.get("sha256") or sig.hash_sha256 or ""
         for view in snap.processes.values():
             for mod in view.modules:
                 sig = snap.signatures.get((mod.data.get("module_path") or "").lower())
-                if sig and mod.data.get("signed") is None:
-                    mod.data["signed"] = sig.data.get("status") == "Valid"
-                    mod.data["publisher"] = sig.data.get("publisher") or ""
-                    mod.data["signature_status"] = sig.data.get("status") or ""
+                if sig:
+                    status = sig.data.get("status") or ""
+                    if mod.data.get("signed") is None:
+                        mod.data["signed"] = self._sig_bool(status)
+                        mod.data["publisher"] = sig.data.get("publisher") or ""
+                        mod.data["signature_status"] = status
+                    if not mod.data.get("sha256"):
+                        mod.data["sha256"] = sig.data.get("sha256") or sig.hash_sha256 or ""
