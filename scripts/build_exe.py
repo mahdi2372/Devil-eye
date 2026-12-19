@@ -42,6 +42,7 @@ def build(onefile: bool = False, clean: bool = True, minimal: bool = False) -> i
         print("PyInstaller not found — installing...")
         subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
 
+    NATIVE_DLL = SRC / "devils_eye" / "native" / "DevilsEyeNative.dll"
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--name", "DevilsEye",
@@ -54,6 +55,8 @@ def build(onefile: bool = False, clean: bool = True, minimal: bool = False) -> i
         "--add-data", f"{ROOT / 'config'}{SEP}config",
         "--hidden-import", "devils_eye.detection.rules",
     ]
+    if NATIVE_DLL.is_file():
+        cmd += ["--add-binary", f"{NATIVE_DLL}{SEP}devils_eye/native"]
     if onefile:
         cmd.append("--onefile")
     else:

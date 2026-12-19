@@ -1,20 +1,12 @@
-/* Devil's Eye dashboard — vanilla JS, no external dependencies. */
+/* Devil's Eye dashboard — vanilla JS, liquid glass UI + live auto-monitor. */
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-const CATEGORY_PANEL = {
-  module_integrity: "modules",
-  memory_integrity: "memory",
-  driver: "drivers",
-  persistence: "persistence",
-  service: "persistence",
-  scheduled_task: "persistence",
-  wmi: "persistence",
-};
-
 let liveRows = [];
 let cachedTimeline = [];
+let autoMonTimer = null;
+let lastScanId = "";
 
 /* ---------- navigation ---------- */
 $$("nav a").forEach((a) =>
@@ -33,17 +25,53 @@ $("#btn-forensic").addEventListener("click", () => startScan("forensic"));
 $("#btn-monitor").addEventListener("click", () => startScan("monitor"));
 $("#ev-filter").addEventListener("change", () => loadEvidence());
 $("#tl-filter").addEventListener("input", () => renderTimeline());
+$("#chk-automon").addEventListener("change", (e) => toggleAutoMonitor(e.target.checked));
+
+function toggleAutoMonitor(enabled) {
+  clearInterval(autoMonTimer);
+  if (!enabled) {
+    toast("Auto-monitor paused.");
+    return;
+  }
+  toast("Auto-monitor active (10s interval).");
+  startScan("monitor");
+  autoMonTimer = setInterval(async () => {
+    const st = await getJSON("/api/status").catch(() => null);
+    if (st && !st.running) startScan("monitor");
+  }, 10000);
+}
+
+function playAlertChime() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.26);
+  } catch (_) { /* audio optional */ }
+}
 
 async function startScan(mode) {
-  toast(`Starting ${mode} pass…`);
+  toast(`Starting ${mode} pass...`);
   const res = await fetch("/api/scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify({
+      mode,
+      adb_check: $("#chk-adb").checked,
+      threat_intel: $("#chk-ti").checked,
+    }),
   });
   const data = await res.json();
-  if (data.error) toast("⚠ " + data.error);
-  else setTimeout(refreshLoop, 1500);
+  if (data.error) toast("Warning: " + data.error);
+  else setTimeout(refreshLoop, 1200);
 }
 
 let pollTimer = null;
@@ -52,8 +80,11 @@ function refreshLoop() {
   pollTimer = setTimeout(async () => {
     const st = await getJSON("/api/status");
     if (st.running) refreshLoop();
-    else { refresh(); toast("Scan complete."); }
-  }, 1200);
+    else {
+      refresh();
+      toast("Scan complete.");
+    }
+  }, 1100);
 }
 
 /* ---------- data helpers ---------- */
@@ -81,15 +112,22 @@ async function refresh() {
   const st = await getJSON("/api/status");
   if (!st.latest) return;
   const v = st.latest.verdict || {};
+  const isNewScan = st.latest.scan_id !== lastScanId;
+  lastScanId = st.latest.scan_id;
+
+  if (isNewScan && ["SUSPICIOUS", "HIGH RISK", "CRITICAL"].includes(v.level)) {
+    playAlertChime();
+  }
+
   const pill = $("#verdict-pill");
-  pill.textContent = (v.level || "NO SCAN");
+  pill.textContent = v.level || "NO SCAN";
   pill.className = "pill " + verdictClass(v.level);
   $("#header-meta").textContent =
-    `scan ${st.latest.scan_id} · mode ${st.latest.mode} · ` +
+    `scan ${st.latest.scan_id} · ${st.latest.mode} · ` +
     `${st.latest.indicators_total} indicators (${st.latest.indicators_suppressed} suppressed) · ` +
     `coverage ${(100 * (st.latest.coverage || 0)).toFixed(0)}%`;
 
-  /* dashboard */
+  /* dashboard KPIs */
   $("#kpis").innerHTML = [
     ["Risk score", (v.score || 0).toFixed(1) + " / 100"],
     ["Confidence", (100 * (v.confidence || 0)).toFixed(0) + "%"],
@@ -97,7 +135,9 @@ async function refresh() {
     ["Evidence", st.latest.evidence_count],
     ["Indicators", st.latest.indicators_total],
     ["Suppressed", st.latest.indicators_suppressed],
-  ].map(([k, val]) => `<div class="kpi"><span>${k}</span><b>${esc(val)}</b></div>`).join("");
+  ]
+    .map(([k, val]) => `<div class="kpi"><span>${k}</span><b>${esc(val)}</b></div>`)
+    .join("");
   $("#rationale").innerHTML = (v.rationale || []).map((r) => `<li>${esc(r)}</li>`).join("") || "<li>—</li>";
   $("#limits").innerHTML =
     (st.latest.limitations || []).map((l) => `<li><b>${esc(l.source)}</b>: ${esc(l.reason)} — <i>${esc(l.impact)}</i></li>`).join("") ||
@@ -120,32 +160,33 @@ async function refresh() {
 
   /* correlation + risk */
   const corr = await getJSON("/api/correlation");
-  $("#tbl-correlation tbody").innerHTML = corr
-    .map((c) => `<tr><td>${esc(c.subject_key)}</td><td>${c.n}</td><td>${Number(c.pts).toFixed(1)}</td></tr>`)
-    .join("") || "<tr><td colspan=3>no correlated subjects</td></tr>";
+  $("#tbl-correlation tbody").innerHTML =
+    corr
+      .map((c) => `<tr><td>${esc(c.subject_key)}</td><td>${c.n}</td><td>${Number(c.pts).toFixed(1)}</td></tr>`)
+      .join("") || "<tr><td colspan=3>no correlated subjects</td></tr>";
   const maxPts = Math.max(1, ...inds.map((i) => i.risk_contribution));
-  $("#risk-bars").innerHTML = inds
-    .slice()
-    .sort((a, b) => b.risk_contribution - a.risk_contribution)
-    .slice(0, 15)
-    .map(
-      (i) =>
-        `<div class="bar-row"><div class="bar-label" title="${esc(i.title)}">[${esc(i.rule_id)}] ${esc(i.title)}</div>` +
-        `<div class="bar" style="width:${(240 * i.risk_contribution) / maxPts}px"></div>` +
-        `<div class="bar-val">${i.risk_contribution.toFixed(1)} pts</div></div>`
-    )
-    .join("") || "<p class='hint'>no risk contributions</p>";
+  $("#risk-bars").innerHTML =
+    inds
+      .slice()
+      .sort((a, b) => b.risk_contribution - a.risk_contribution)
+      .slice(0, 15)
+      .map(
+        (i) =>
+          `<div class="bar-row"><div class="bar-label" title="${esc(i.title)}">[${esc(i.rule_id)}] ${esc(i.title)}</div>` +
+          `<div class="bar" style="width:${(240 * i.risk_contribution) / maxPts}px"></div>` +
+          `<div class="bar-val">${i.risk_contribution.toFixed(1)} pts</div></div>`
+      )
+      .join("") || "<p class='hint'>no risk contributions</p>";
 
   /* telemetry */
   const tel = await getJSON("/api/telemetry");
   $("#tbl-telemetry tbody").innerHTML = (tel.availability || [])
     .map(
       (t) =>
-        `<tr><td>${esc(t.name)}</td><td class="${t.available ? "ok" : "bad"}">${t.available ? "✅ available" : "❌ unavailable"}</td><td>${esc(t.reason)}</td></tr>`
+        `<tr><td>${esc(t.name)}</td><td class="${t.available ? "ok" : "bad"}">${t.available ? "Available" : "Unavailable"}</td><td>${esc(t.reason)}</td></tr>`
     )
     .join("");
 
-  /* evidence */
   await loadEvidence();
 
   /* settings + allowlist */
@@ -158,37 +199,63 @@ async function refresh() {
     .join("");
 
   /* live monitor table */
-  liveRows.unshift({
-    time: new Date((st.latest.started || 0) * 1000).toLocaleTimeString(),
-    scan: st.latest.scan_id,
-    verdict: v.level || "?",
-    news: (st.latest.new_subjects || []).join(", ") || "—",
-  });
-  liveRows = liveRows.slice(0, 30);
+  if (isNewScan) {
+    liveRows.unshift({
+      time: new Date((st.latest.started || 0) * 1000).toLocaleTimeString(),
+      scan: st.latest.scan_id,
+      verdict: v.level || "?",
+      news: (st.latest.new_subjects || []).join(", ") || "—",
+    });
+    liveRows = liveRows.slice(0, 30);
+  }
   $("#tbl-live tbody").innerHTML = liveRows
     .map((r) => `<tr><td>${esc(r.time)}</td><td>${esc(r.scan)}</td><td>${esc(r.verdict)}</td><td>${esc(r.news)}</td></tr>`)
     .join("");
 
-  /* files/signatures/3rd-party/forensic panels reuse latest report JSON */
+  /* report JSON feeds 3rd-party, forensic, kernel, and tournament summary */
   try {
     const rep = await (await fetch("/api/report.json")).json().catch(() => null);
     if (rep) {
       if (rep.signatures) {
         $("#tbl-sigs tbody").innerHTML = rep.signatures
-          .map((s) => `<tr><td>${esc(s.path)}</td><td>${esc(s.status)}</td><td>${esc(s.publisher)}</td><td>${s.chain_valid ? "✅" : "❌"}</td></tr>`)
+          .map((s) => `<tr><td>${esc(s.path)}</td><td>${esc(s.status)}</td><td>${esc(s.publisher)}</td><td>${s.chain_valid ? "Valid" : "Invalid"}</td></tr>`)
           .join("");
       }
-      $("#tbl-thirdparty tbody").innerHTML = (rep.third_party_binaries || [])
-        .map((t) => `<tr><td>${esc(t.kind)}</td><td>${esc(t.name)}</td><td>${esc(t.path)}</td><td>${esc(t.status)}</td><td>${esc(t.pe_flags || "—")}</td><td><code>${esc((t.sha256 || "").slice(0, 12))}</code></td></tr>`)
-        .join("") || `<tr><td colspan="6" class="hint">no 3rd-party/unsigned binaries flagged</td></tr>`;
-      $("#tbl-forensic tbody").innerHTML = (rep.forensic_traces || [])
-        .map((f) => `<tr><td>${esc(f.source)}</td><td>${esc(f.item)}</td><td>${esc(f.detail)}</td><td>${esc(f.on_disk)}</td></tr>`)
-        .join("") || `<tr><td colspan="4" class="hint">no forensic traces recorded</td></tr>`;
+      $("#tbl-thirdparty tbody").innerHTML =
+        (rep.third_party_binaries || [])
+          .map(
+            (t) =>
+              `<tr><td>${esc(t.kind)}</td><td>${esc(t.name)}</td><td>${esc(t.path)}</td><td>${esc(t.status)}</td><td>${esc(t.pe_flags || "—")}</td><td><code>${esc((t.sha256 || "").slice(0, 12))}</code></td></tr>`
+          )
+          .join("") || `<tr><td colspan="6" class="hint">no 3rd-party/unsigned binaries flagged</td></tr>`;
+      $("#tbl-forensic tbody").innerHTML =
+        (rep.forensic_traces || [])
+          .map((f) => `<tr><td>${esc(f.source)}</td><td>${esc(f.item)}</td><td>${esc(f.detail)}</td><td>${esc(f.on_disk)}</td></tr>`)
+          .join("") || `<tr><td colspan="4" class="hint">no forensic traces recorded</td></tr>`;
+
+      renderTournamentCard(rep);
       renderForensicReport(rep);
       renderKernelPanel(rep);
     }
   } catch (_) { /* report not ready yet */ }
   $("#report-list").textContent = (st.latest.report_paths || []).join("\n");
+}
+
+function renderTournamentCard(rep) {
+  const ts = rep.tournament_summary || {};
+  const stEl = $("#t-status");
+  const status = ts.status || "PASS";
+  stEl.textContent = status;
+  stEl.className = "t-status " + status;
+  $("#t-sub").textContent = `Verdict: ${ts.verdict_level || "CLEAN"} (${Number(ts.score || 0).toFixed(1)}/100) · Elevated Admin: ${ts.elevated ?? "unknown"}`;
+  $("#t-badges").innerHTML = [
+    ["Emulators", (ts.running_emulators || []).join(", ") || "none"],
+    ["Panels / KeyAuth / DLL", ts.panel_or_keyauth_hits ?? 0],
+    ["Kernel / BYOVD", ts.kernel_or_byovd_hits ?? 0],
+    ["Deleted / Wipe Traces", ts.deleted_or_wipe_hits ?? 0],
+  ]
+    .map(([k, val]) => `<div class="t-chip"><b>${esc(k)}:</b> ${esc(val)}</div>`)
+    .join("");
 }
 
 function renderForensicReport(rep) {
@@ -208,25 +275,30 @@ function renderForensicReport(rep) {
   cachedTimeline = rep.forensic_timeline || [];
   renderTimeline();
 
-  $("#tbl-deleted tbody").innerHTML = (rep.forensic_deleted || [])
-    .map((d) => `<tr><td>${esc(d.time_iso)}</td><td>${esc(d.source)}</td><td>${esc(d.item)}</td><td>${esc(d.detail)}</td></tr>`)
-    .join("") || `<tr><td colspan="4" class="hint">no deleted executable or tamper events recorded</td></tr>`;
+  $("#tbl-deleted tbody").innerHTML =
+    (rep.forensic_deleted || [])
+      .map((d) => `<tr><td>${esc(d.time_iso)}</td><td>${esc(d.source)}</td><td>${esc(d.item)}</td><td>${esc(d.detail)}</td></tr>`)
+      .join("") || `<tr><td colspan="4" class="hint">no deleted executable or tamper events recorded</td></tr>`;
 
-  $("#tbl-downloads tbody").innerHTML = (rep.forensic_downloads || [])
-    .map((d) => `<tr><td>${esc(d.time_iso)}</td><td>${esc(d.source)}</td><td>${esc(d.item)}</td><td>${esc(d.detail)}</td><td>${esc(d.on_disk)}</td></tr>`)
-    .join("") || `<tr><td colspan="5" class="hint">no download or explorer history recorded</td></tr>`;
+  $("#tbl-downloads tbody").innerHTML =
+    (rep.forensic_downloads || [])
+      .map((d) => `<tr><td>${esc(d.time_iso)}</td><td>${esc(d.source)}</td><td>${esc(d.item)}</td><td>${esc(d.detail)}</td><td>${esc(d.on_disk)}</td></tr>`)
+      .join("") || `<tr><td colspan="5" class="hint">no download or explorer history recorded</td></tr>`;
 
-  $("#tbl-software tbody").innerHTML = (rep.installed_software || [])
-    .map((s) => `<tr><td>${esc(s.install_iso || s.install_date || "—")}</td><td>${esc(s.name)}</td><td>${esc(s.version)}</td><td>${esc(s.publisher)}</td><td>${esc(s.location)}</td></tr>`)
-    .join("") || `<tr><td colspan="5" class="hint">no installed software records</td></tr>`;
+  $("#tbl-software tbody").innerHTML =
+    (rep.installed_software || [])
+      .map((s) => `<tr><td>${esc(s.install_iso || s.install_date || "—")}</td><td>${esc(s.name)}</td><td>${esc(s.version)}</td><td>${esc(s.publisher)}</td><td>${esc(s.location)}</td></tr>`)
+      .join("") || `<tr><td colspan="5" class="hint">no installed software records</td></tr>`;
 
-  $("#tbl-usb tbody").innerHTML = (rep.usb_devices || [])
-    .map((u) => `<tr><td>${esc(u.last_seen_iso || "—")}</td><td>${esc(u.device)}</td><td>${esc(u.serial)}</td></tr>`)
-    .join("") || `<tr><td colspan="3" class="hint">no USB storage devices recorded</td></tr>`;
+  $("#tbl-usb tbody").innerHTML =
+    (rep.usb_devices || [])
+      .map((u) => `<tr><td>${esc(u.last_seen_iso || "—")}</td><td>${esc(u.device)}</td><td>${esc(u.serial)}</td></tr>`)
+      .join("") || `<tr><td colspan="3" class="hint">no USB storage devices recorded</td></tr>`;
 
-  $("#tbl-fw tbody").innerHTML = (rep.firewall_rules || [])
-    .map((f) => `<tr><td>${esc(f.action)}</td><td>${esc(f.dir)}</td><td>${esc(f.name)}</td><td>${esc(f.path)}</td><td>${esc(f.on_disk)}</td></tr>`)
-    .join("") || `<tr><td colspan="5" class="hint">no non-OS firewall rules recorded</td></tr>`;
+  $("#tbl-fw tbody").innerHTML =
+    (rep.firewall_rules || [])
+      .map((f) => `<tr><td>${esc(f.action)}</td><td>${esc(f.dir)}</td><td>${esc(f.name)}</td><td>${esc(f.path)}</td><td>${esc(f.on_disk)}</td></tr>`)
+      .join("") || `<tr><td colspan="5" class="hint">no non-OS firewall rules recorded</td></tr>`;
 }
 
 function renderKernelPanel(rep) {
@@ -242,13 +314,15 @@ function renderKernelPanel(rep) {
     `Tamper-Evident Chain:    valid=${chain.valid ?? "n/a"} (${chain.total_entries ?? 0} entries, head=${(chain.chain_head || "").slice(0, 16)}...)`,
   ].join("\n");
 
-  $("#tbl-kernel-drivers tbody").innerHTML = (rep.drivers || [])
-    .map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.path)}</td><td>${esc(d.start)}</td><td>${esc(d.state)}</td><td>${esc(d.signature)}</td><td>${esc(d.publisher || "—")}</td><td>${d.cross_view_hidden ? "⚠ YES" : "No"}</td></tr>`)
-    .join("") || `<tr><td colspan="7" class="hint">no drivers captured</td></tr>`;
+  $("#tbl-kernel-drivers tbody").innerHTML =
+    (rep.drivers || [])
+      .map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.path)}</td><td>${esc(d.start)}</td><td>${esc(d.state)}</td><td>${esc(d.signature)}</td><td>${esc(d.publisher || "—")}</td><td>${d.cross_view_hidden ? "HIDDEN" : "No"}</td></tr>`)
+      .join("") || `<tr><td colspan="7" class="hint">no drivers captured</td></tr>`;
 
-  $("#tbl-minifilters tbody").innerHTML = (rep.minifilters || [])
-    .map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.altitude)}</td><td>${esc(m.instances)}</td><td>${esc(m.frame)}</td></tr>`)
-    .join("") || `<tr><td colspan="4" class="hint">no minifilters captured</td></tr>`;
+  $("#tbl-minifilters tbody").innerHTML =
+    (rep.minifilters || [])
+      .map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.altitude)}</td><td>${esc(m.instances)}</td><td>${esc(m.frame)}</td></tr>`)
+      .join("") || `<tr><td colspan="4" class="hint">no minifilters captured</td></tr>`;
 }
 
 function renderTimeline() {
@@ -256,22 +330,24 @@ function renderTimeline() {
   const rows = q
     ? cachedTimeline.filter((t) => `${t.time_iso} ${t.category} ${t.source} ${t.detail}`.toLowerCase().includes(q))
     : cachedTimeline;
-  $("#tbl-timeline tbody").innerHTML = rows.slice(0, 400)
-    .map((t) => `<tr><td>${esc(t.time_iso)}</td><td>${esc(t.category)}</td><td>${esc(t.source)}</td><td>${esc(t.detail)}</td></tr>`)
-    .join("") || `<tr><td colspan="4" class="hint">no matching timeline events</td></tr>`;
+  $("#tbl-timeline tbody").innerHTML =
+    rows
+      .slice(0, 400)
+      .map((t) => `<tr><td>${esc(t.time_iso)}</td><td>${esc(t.category)}</td><td>${esc(t.source)}</td><td>${esc(t.detail)}</td></tr>`)
+      .join("") || `<tr><td colspan="4" class="hint">no matching timeline events</td></tr>`;
 }
 
 function fillIndicatorTable(sel, rows) {
   $(sel + " tbody").innerHTML =
     rows
       .map((i) => {
-        const evLinks = i.evidence_json
-          ? JSON.parse(i.evidence_json).length
-          : 0;
-        return `<tr><td>${esc(i.rule_id)}</td><td>${esc(i.title)}</td><td>${esc(i.location)}</td>` +
+        const evLinks = i.evidence_json ? JSON.parse(i.evidence_json).length : 0;
+        return (
+          `<tr><td>${esc(i.rule_id)}</td><td>${esc(i.title)}</td><td>${esc(i.location)}</td>` +
           `<td><a href="#" onclick="showEvidence('${esc(i.subject_key)}');return false">${evLinks} items</a></td>` +
           `<td>${Number(i.confidence).toFixed(2)}</td><td>${Number(i.risk_contribution).toFixed(1)}</td>` +
-          `<td>×${Number(i.corroboration).toFixed(2)}</td></tr>`;
+          `<td>×${Number(i.corroboration).toFixed(2)}</td></tr>`
+        );
       })
       .join("") || `<tr><td colspan="7" class="hint">no findings</td></tr>`;
 }
@@ -279,14 +355,15 @@ function fillIndicatorTable(sel, rows) {
 async function loadEvidence() {
   const subject = $("#ev-filter").value.trim();
   const rows = await getJSON("/api/evidence" + (subject ? "?subject=" + encodeURIComponent(subject) : ""));
-  $("#tbl-evidence tbody").innerHTML = rows
-    .slice(0, 200)
-    .map(
-      (e) =>
-        `<tr><td><code>${esc(e.id)}</code></td><td>${esc(e.kind)}</td><td>${esc(e.source)}</td>` +
-        `<td>${esc(e.process_path)}</td><td><pre style="margin:0">${esc(JSON.stringify(e.data).slice(0, 400))}</pre></td></tr>`
-    )
-    .join("") || `<tr><td colspan="5" class="hint">no evidence${subject ? " for this subject" : ""}</td></tr>`;
+  $("#tbl-evidence tbody").innerHTML =
+    rows
+      .slice(0, 200)
+      .map(
+        (e) =>
+          `<tr><td><code>${esc(e.id)}</code></td><td>${esc(e.kind)}</td><td>${esc(e.source)}</td>` +
+          `<td>${esc(e.process_path)}</td><td><pre style="margin:0">${esc(JSON.stringify(e.data).slice(0, 400))}</pre></td></tr>`
+      )
+      .join("") || `<tr><td colspan="5" class="hint">no evidence${subject ? " for this subject" : ""}</td></tr>`;
 }
 
 window.showEvidence = function (subject) {
@@ -301,6 +378,6 @@ window.showEvidence = function (subject) {
 /* ---------- boot ---------- */
 refresh();
 setInterval(async () => {
-  const st = await getJSON("/api/status");
-  if (st.running) toast("scan in progress…");
+  const st = await getJSON("/api/status").catch(() => null);
+  if (st && st.running) toast("scan in progress...");
 }, 5000);

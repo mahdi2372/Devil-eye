@@ -44,6 +44,18 @@ SUSPICIOUS_TOOL_NAME_RE = re.compile(
     re.I,
 )
 KEYAUTH_DOMAIN_RE = re.compile(r"(keyauth\.(win|cc|uk|com|org|net)|auth\.gg)", re.I)
+ANTI_CLEANER_RE = re.compile(
+    r"(ccleaner|bleachbit|privazer|wise\s*disk\s*cleaner|wevtutil|deletejournal|cipher\s*/w)",
+    re.I,
+)
+HWID_SPOOFER_RE = re.compile(
+    r"(spoofer|hwid[-_ ]?chang|mac[-_ ]?chang|\btmac\b|volumeid|amidewin|kdmapper|drvmap)",
+    re.I,
+)
+MACRO_TOOL_RE = re.compile(
+    r"(autohotkey|tinytask|macrogamer|no[-_ ]?recoil.*\.ahk|\.ahk$|\.amc$|\.mgn$)",
+    re.I,
+)
 ADB_SUSPICIOUS_CMD_RE = re.compile(
     r"(connect\s+127\.0\.0\.1|push\s+.*\.(so|apk|cfg|ini|lua)|libil2cpp|/data/local/tmp|chmod\s+777)",
     re.I,
@@ -1362,6 +1374,281 @@ def kernel_load_telemetry(snap: HostSnapshot, policy: Policy) -> List[Indicator]
 
 
 # ==========================================================================
+# Custom YARA-Lite Signatures, Live Native Handles, USN, Macros, Spoofers, ADB, TI
+# ==========================================================================
+
+@rule(
+    "DE-MEM-003", "Live external process holds VM_READ/VM_WRITE handle on protected target",
+    "memory_integrity", 8.5, 0.88,
+    what="Native handle table audit found an external unsigned/3rd-party process holding an open memory-access handle to a protected game or emulator.",
+    where="SystemExtendedHandleInformation (live kernel handle table, no Sysmon required).",
+    evidence="Native handle telemetry + source process evidence.",
+    risk="Very high: external aimbot/ESP Free Fire panels open PROCESS_VM_READ/WRITE handles directly into HD-Player.exe.",
+)
+def live_external_handle_to_protected(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "live_handle_access":
+            continue
+        spath = ev.data.get("source_path") or ""
+        sname = ev.data.get("source_name") or ntpath.basename(spath)
+        src_view = snap.find_process_by_path(spath)
+        if src_view and src_view.signed is True and (
+            spath.lower().startswith(("c:\\windows\\", "c:\\program files\\"))
+            or any(t in (src_view.publisher or "").lower() for t in policy.trusted_publishers)
+        ):
+            continue
+        out.append(_mk(
+            f"Live memory handle on {ev.data.get('target_name')} by {sname}",
+            f"'{spath}' (pid {ev.data.get('source_pid')}) holds handle access {ev.data.get('granted_access')} on '{ev.data.get('target_name')}'.",
+            src_view or spath or sname,
+            [ev.id] + (src_view.evidence_ids if src_view else []),
+            location=spath or ev.data.get("target_name") or "",
+            confidence=0.9 if (src_view and src_view.signed is False) else 0.82,
+            include_publisher=bool(src_view),
+        ))
+    return out
+
+
+@rule(
+    "DE-SIG-002", "Custom YARA-lite byte/AOB or string signature match",
+    "file_integrity", 8.0, 0.88,
+    what="A binary matched a custom byte/AOB or string signature rule from config/custom_signatures.json.",
+    where="Static PE / binary byte scanner.",
+    evidence="Signature / staged binary PE inspection evidence.",
+    risk="High: direct signature match for known Free Fire panels, KeyAuth loaders, or manual driver mappers.",
+)
+def custom_yara_lite_match(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for path, pe in snap.pe_files.items():
+        if not pe.get("is_pe") or is_self_meipass(path) or is_self_process(path=path):
+            continue
+        hits = pe.get("custom_sig_hits") or []
+        if not hits:
+            continue
+        target, ev_ids, signed, pub, sha = _evidence_for_path(snap, path)
+        if signed is True or not ev_ids:
+            continue
+        for h in hits:
+            ind = _mk(
+                f"Signature match [{h.get('id')}]: {ntpath.basename(path)}",
+                f"'{path}' matched {h.get('name')} ({', '.join(h.get('matched') or [])}).",
+                target, ev_ids, location=path,
+                confidence=float(h.get("confidence") or 0.88),
+                include_publisher=isinstance(target, ProcessView), sha256=sha, publisher=pub,
+            )
+            ind.severity = float(h.get("severity") or 8.0)
+            out.append(ind)
+    return out
+
+
+@rule(
+    "DE-USN-001", "NTFS USN Journal shows deleted or suspicious executable activity",
+    "file_integrity", 7.0, 0.8,
+    what="NTFS USN Journal records recent creation, rename, or Shift+Delete removal of a suspicious panel/cheat/driver file.",
+    where="NTFS Volume Change Journal (FSCTL_READ_USN_JOURNAL).",
+    evidence="USN Journal record (filename, reason flags, timestamp).",
+    risk="High: detects files deleted via Shift+Delete even after Prefetch/Recycle Bin avoidance.",
+)
+def usn_journal_suspicious(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for art in snap.artifacts:
+        if art.data.get("artifact") != "usn_journal":
+            continue
+        name = art.data.get("name") or ""
+        if not name:
+            continue
+        deleted = bool(art.data.get("deleted"))
+        sus_name = bool(SUSPICIOUS_TOOL_NAME_RE.search(name) or HWID_SPOOFER_RE.search(name) or MACRO_TOOL_RE.search(name))
+        if not sus_name and not (deleted and name.lower().endswith((".pf", ".sys"))):
+            continue
+        key = f"{name.lower()}:{deleted}"
+        if key in seen:
+            continue
+        seen.add(key)
+        action = "deleted" if deleted else "created/renamed"
+        out.append(_mk(
+            f"USN Journal ({action}): {name}",
+            f"Volume {art.data.get('drive')}: USN recorded {action} for '{name}' at {art.data.get('ts_iso') or 'unknown'}.",
+            name, [art.id], location=f"{art.data.get('drive')}:\\{name}",
+            confidence=0.85 if sus_name else 0.75,
+        ))
+    return out
+
+
+@rule(
+    "DE-FOR-001", "Anti-forensic evidence wiping or cleaner tool detected",
+    "telemetry", 8.0, 0.85,
+    what="Prefetch appears wiped (<15 entries on aged OS) or anti-forensic cleaners (CCleaner/BleachBit/wevtutil/deletejournal) were executed.",
+    where="Prefetch directory count + execution artifacts / PSReadLine / Installed software.",
+    evidence="Prefetch health or cleaner execution artifact.",
+    risk="High: clearing Prefetch/USN/EventLogs right before a tournament PC check is strong evasion behavior.",
+)
+def anti_forensic_cleaner(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    days_old = (snap.system[0].data.get("days_since_install") if snap.system else None)
+    for ev in snap.defender:
+        if ev.data.get("component") == "prefetch_health":
+            cnt = int(ev.data.get("pf_count") or 0)
+            if cnt < 15 and (days_old is None or days_old > 2.0):
+                out.append(_mk(
+                    f"Suspiciously low Prefetch count ({cnt} entries)",
+                    f"C:\\Windows\\Prefetch contains only {cnt} .pf files (possible Prefetch wipe).",
+                    "PrefetchWipe", [ev.id], location=r"C:\Windows\Prefetch", confidence=0.8,
+                ))
+    seen = set()
+    for art in snap.artifacts:
+        d = art.data
+        text = f"{d.get('path') or ''} {d.get('executable') or ''} {d.get('command') or ''} {d.get('name') or ''}"
+        if ANTI_CLEANER_RE.search(text):
+            k = text.strip().lower()[:120]
+            if k not in seen:
+                seen.add(k)
+                out.append(_mk(
+                    "Anti-forensic cleaner / log-wipe tool trace",
+                    f"Observed '{text.strip()[:220]}' in {art.source}.",
+                    d.get("path") or "CleanerTool", [art.id], location=art.source, confidence=0.85,
+                ))
+    return out
+
+
+@rule(
+    "DE-ADB-001", "Suspicious root, Frida, GameGuardian, or .so mod inside Android emulator",
+    "process_integrity", 8.5, 0.9,
+    what="Read-only ADB inspection of the running Android emulator found Frida, GameGuardian, Magisk/su root, or dropped .so binaries in /data/local/tmp.",
+    where="Emulator Android container via ADB (opt-in).",
+    evidence="ADB read-only shell inspection telemetry.",
+    risk="Very high: direct in-emulator hooking/memory editing framework targeting Free Fire.",
+)
+def adb_emulator_tampering(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        comp = ev.data.get("component") or ""
+        if comp == "adb_suspicious_proc":
+            out.append(_mk(
+                f"In-emulator cheat/hook process ({ev.data.get('device')})",
+                ev.data.get("line") or "",
+                ev.process_path or "EmulatorADB", [ev.id], location=f"ADB:{ev.data.get('device')}", confidence=0.92,
+            ))
+        elif comp == "adb_tmp_artifact":
+            out.append(_mk(
+                "Suspicious file in emulator /data/local/tmp",
+                ev.data.get("entry") or "",
+                ev.process_path or "EmulatorADB", [ev.id], location="/data/local/tmp", confidence=0.85,
+            ))
+        elif comp == "adb_env" and ev.data.get("rooted_su"):
+            out.append(_mk(
+                "Emulator container is rooted (su binary present)",
+                ev.data.get("details") or "su found inside Android container",
+                ev.process_path or "EmulatorADB", [ev.id], location="ADB:su", confidence=0.75,
+            ))
+    return out
+
+
+@rule(
+    "DE-MAC-001", "Macro, AutoHotkey, or automated recoil/input script detected",
+    "process_integrity", 6.0, 0.78,
+    what="AutoHotkey, Python input automation (pynput/pyautogui), TinyTask, or .ahk/.amc macro scripts were detected.",
+    where="Running processes + Downloads/Desktop/Documents + execution artifacts.",
+    evidence="Process or staged macro script artifact.",
+    risk="Medium-high: used for automated drag/headshot/no-recoil macros in Free Fire.",
+)
+def macro_automation_detected(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for ev in snap.defender:
+        if ev.data.get("component") == "macro_tool":
+            p = ev.data.get("path") or ev.data.get("name") or ""
+            if p.lower() not in seen:
+                seen.add(p.lower())
+                out.append(_mk(
+                    f"Macro / input-automation process: {ev.data.get('name')}",
+                    f"'{p}' cmd='{ev.data.get('cmdline', '')[:200]}'.",
+                    snap.find_process_by_path(p) or p, [ev.id], location=p, confidence=0.8,
+                ))
+    for art in snap.artifacts:
+        if art.data.get("artifact") == "macro_script":
+            p = art.data.get("path") or ""
+            if p.lower() not in seen:
+                seen.add(p.lower())
+                out.append(_mk(
+                    f"Macro script file detected: {art.data.get('name')}",
+                    f"Found macro script at '{p}'.",
+                    p, [art.id], location=p, confidence=0.75,
+                ))
+    return out
+
+
+@rule(
+    "DE-HWID-001", "HWID spoofer tool or spoofed hardware serial anomaly",
+    "file_integrity", 8.0, 0.85,
+    what="Execution/presence of an HWID/MAC/VolumeID spoofer or manual driver mapper, or spoofed disk serial strings.",
+    where="Execution artifacts, processes, drivers, and Win32_DiskDrive.",
+    evidence="Artifact / process / hardware telemetry.",
+    risk="High: HWID spoofers and kdmapper are standard companions to paid cheat panels and ban evasion.",
+)
+def hwid_spoofer_detected(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for ev in snap.defender:
+        if ev.data.get("component") == "hwid_anomaly":
+            out.append(_mk(
+                f"Suspicious disk serial / HWID placeholder: {ev.data.get('serial')}",
+                f"Disk '{ev.data.get('model')}' reports anomalous serial '{ev.data.get('serial')}'.",
+                ev.data.get("model") or "DiskDrive", [ev.id], location="Win32_DiskDrive", confidence=0.78,
+            ))
+    for view in snap.processes.values():
+        if HWID_SPOOFER_RE.search(view.path or view.name):
+            seen.add((view.path or view.name).lower())
+            out.append(_mk(
+                f"HWID spoofer / mapper process: {view.name}",
+                f"Running binary '{view.path}' matches spoofer/mapper pattern.",
+                view, view.evidence_ids, location=view.path, confidence=0.88, include_publisher=True,
+            ))
+    for art in snap.artifacts:
+        ak = art.data.get("artifact") or ""
+        if ak in ("prefetch", "bam", "userassist", "shimcache", "muicache", "recycle_bin", "browser_download", "amcache"):
+            txt = f"{art.data.get('path') or ''} {art.data.get('executable') or ''}"
+            if HWID_SPOOFER_RE.search(txt):
+                low = txt.strip().lower()
+                if low not in seen:
+                    seen.add(low)
+                    out.append(_mk(
+                        f"HWID spoofer / mapper trace ({ak}): {art.data.get('executable')}",
+                        f"'{art.data.get('path') or art.data.get('executable')}' recorded in {ak}.",
+                        art.data.get("path") or art.data.get("executable") or "", [art.id],
+                        location=art.data.get("path") or art.source, confidence=0.85,
+                    ))
+    return out
+
+
+@rule(
+    "DE-TI-001", "Online Threat-Intel (MalwareBazaar / VirusTotal) flagged binary SHA-256",
+    "telemetry", 9.0, 0.92,
+    what="Opt-in online SHA-256 lookup matched a known malicious family on MalwareBazaar or VirusTotal.",
+    where="Online hash reputation check (hash-only, no file upload).",
+    evidence="Threat-Intel API response tied to local SHA-256.",
+    risk="Critical: independent external malware intelligence confirms known malicious binary.",
+)
+def threat_intel_hash_hit(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "threat_intel_hit":
+            continue
+        p = ev.data.get("path") or ""
+        sha = ev.data.get("sha256") or ""
+        view = snap.find_process_by_path(p)
+        out.append(_mk(
+            f"Threat-Intel ({ev.data.get('provider')}): {ev.data.get('family')}",
+            f"'{p}' (sha256 {sha[:16]}...) flagged by {ev.data.get('provider')}.",
+            view or p, [ev.id] + (view.evidence_ids if view else []),
+            location=p, confidence=0.92, sha256=sha,
+        ))
+    return out
+
+
+# ==========================================================================
 # Offline / forensic artifact corroboration
 # ==========================================================================
 
@@ -1412,7 +1699,7 @@ def forensic_deleted_or_cheat_trace(snap: HostSnapshot, policy: Policy) -> List[
     seen = set()
     exec_artifacts = {
         "prefetch", "bam", "userassist", "shimcache", "muicache",
-        "recycle_bin", "browser_download", "recent_lnk", "comdlg_mru", "run_mru",
+        "recycle_bin", "browser_download", "recent_lnk", "comdlg_mru", "run_mru", "amcache",
     }
     for art in snap.artifacts:
         akind = art.data.get("artifact") or ""

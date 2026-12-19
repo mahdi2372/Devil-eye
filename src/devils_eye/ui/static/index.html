@@ -3,158 +3,235 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Devil's Eye — Integrity Monitor</title>
+<title>Devil's Eye — Anti-Cheat &amp; Forensic Suite</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<aside id="sidebar">
-  <div class="brand">😈 <b>Devil's Eye</b><span>integrity monitor</span></div>
+<div class="ambient-bg" aria-hidden="true">
+  <span class="orb orb-1"></span>
+  <span class="orb orb-2"></span>
+  <span class="orb orb-3"></span>
+</div>
+
+<aside id="sidebar" class="glass">
+  <div class="brand">
+    <div class="brand-logo">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+        <circle cx="12" cy="12" r="3" fill="rgba(255,90,110,.35)"/>
+        <path d="M5 4l3 3M19 4l-3 3"/>
+      </svg>
+    </div>
+    <div>
+      <b>Devil's Eye</b>
+      <span>anti-cheat &amp; forensics</span>
+    </div>
+  </div>
   <nav>
-    <a data-panel="dashboard" class="active">📊 Dashboard</a>
-    <a data-panel="live">🔴 Live Monitor</a>
-    <a data-panel="processes">🧩 Process Scanner</a>
-    <a data-panel="modules">🧬 Module Scanner</a>
-    <a data-panel="memory">🧠 Memory Integrity</a>
-    <a data-panel="files">📁 3rd-Party &amp; Files</a>
-    <a data-panel="forensic">🕵️ Full Forensic (A–Z)</a>
-    <a data-panel="kernel">🛡️ Kernel &amp; Boot</a>
-    <a data-panel="drivers">🛞 Driver Scanner</a>
-    <a data-panel="persistence">🪝 Persistence Scanner</a>
-    <a data-panel="telemetry">📡 Telemetry Status</a>
-    <a data-panel="correlation">🔗 Event Correlation</a>
-    <a data-panel="risk">⚖️ Risk Analysis</a>
-    <a data-panel="evidence">🔍 Evidence Viewer</a>
-    <a data-panel="reports">📑 Reports</a>
-    <a data-panel="settings">⚙️ Settings</a>
-    <a data-panel="allowlist">✅ Allowlist</a>
+    <a data-panel="dashboard" class="active"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg> Dashboard</a>
+    <a data-panel="live"><svg class="ico" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Live Monitor</a>
+    <a data-panel="processes"><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg> Process Scanner</a>
+    <a data-panel="modules"><svg class="ico" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg> Module &amp; DLLs</a>
+    <a data-panel="memory"><svg class="ico" viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 0-5 5v2a5 5 0 0 0 10 0V7a5 5 0 0 0-5-5Z"/><path d="M5 12v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg> Memory &amp; Handles</a>
+    <a data-panel="files"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> 3rd-Party &amp; KeyAuth</a>
+    <a data-panel="forensic"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg> Full Forensic (A–Z)</a>
+    <a data-panel="kernel"><svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> Kernel &amp; Boot</a>
+    <a data-panel="drivers"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="7" cy="12" r="1.5"/><circle cx="17" cy="12" r="1.5"/></svg> Driver Scanner</a>
+    <a data-panel="persistence"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><line x1="12" y1="22" x2="12" y2="8"/><path d="M5 12H2a10 10 0 0 0 20 0h-3"/></svg> Persistence</a>
+    <a data-panel="telemetry"><svg class="ico" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg> Telemetry Status</a>
+    <a data-panel="correlation"><svg class="ico" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Correlation</a>
+    <a data-panel="risk"><svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg> Risk Analysis</a>
+    <a data-panel="evidence"><svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> Evidence Viewer</a>
+    <a data-panel="reports"><svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg> Reports</a>
+    <a data-panel="settings"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> Settings</a>
+    <a data-panel="allowlist"><svg class="ico" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> Allowlist</a>
   </nav>
-  <div class="footer">defensive · read-only · evidence-driven</div>
+  <div class="footer">defensive · read-only · tamper-evident</div>
 </aside>
 
 <main>
-  <header>
+  <header class="glass topbar">
     <div id="verdict-pill" class="pill unknown">NO SCAN</div>
     <div id="header-meta">run a scan to begin</div>
     <div class="spacer"></div>
-    <button id="btn-scan" class="btn primary">▶ Run scan</button>
-    <button id="btn-forensic" class="btn">🕵️ Full Forensic</button>
-    <button id="btn-monitor" class="btn">＋ Monitor pass</button>
-    <a class="btn" href="/api/export" target="_blank">📦 Export Bundle</a>
+    <label class="toggle-pill" title="Enable read-only Android emulator ADB check"><input type="checkbox" id="chk-adb"> <span>ADB</span></label>
+    <label class="toggle-pill" title="Opt-in online SHA-256 MalwareBazaar lookup"><input type="checkbox" id="chk-ti"> <span>Threat Intel</span></label>
+    <label class="toggle-pill" title="Auto-refresh live monitor pass every 10s"><input type="checkbox" id="chk-automon"> <span>Auto</span></label>
+    <button id="btn-scan" class="btn primary"><svg class="ico" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg> Scan</button>
+    <button id="btn-forensic" class="btn accent-violet"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg> Full Forensic</button>
+    <button id="btn-monitor" class="btn"><svg class="ico" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Monitor</button>
+    <a class="btn" href="/api/export" target="_blank"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export ZIP</a>
   </header>
 
   <section id="panel-dashboard" class="panel active">
+    <div id="tournament-card" class="glass-card tournament-card">
+      <div class="t-left">
+        <span class="t-label">TOURNAMENT PC-CHECK SUMMARY</span>
+        <div id="t-status" class="t-status">READY</div>
+        <div id="t-sub" class="hint">Click Scan or Full Forensic to inspect this PC.</div>
+      </div>
+      <div class="t-badges" id="t-badges"></div>
+      <button class="btn" onclick="window.print()"><svg class="ico" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg> Print Summary</button>
+    </div>
+
     <div class="kpis" id="kpis"></div>
-    <h2>Rationale</h2><ul id="rationale"></ul>
-    <h2>Telemetry limitations</h2><ul id="limits"></ul>
-    <h2>Self integrity</h2><pre id="selfint"></pre>
+    <div class="glass-card"><h2>Rationale</h2><ul id="rationale"></ul></div>
+    <div class="glass-card"><h2>Telemetry limitations</h2><ul id="limits"></ul></div>
+    <div class="glass-card"><h2>Self integrity</h2><pre id="selfint"></pre></div>
   </section>
 
   <section id="panel-live" class="panel">
-    <p class="hint">Live Monitor repeats scans and shows only <b>new</b> subjects with findings. Use “Monitor pass” to trigger one.</p>
-    <table id="tbl-live"><thead><tr><th>Time</th><th>Scan</th><th>Verdict</th><th>New subjects</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Live Monitor detects new running panels, injected DLLs, open handles, and overlays. Enable <b>Auto</b> in the top bar for continuous 10s sweeps.</p>
+      <table id="tbl-live"><thead><tr><th>Time</th><th>Scan</th><th>Verdict</th><th>New subjects</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-processes" class="panel">
-    <p class="hint">Every indicator: <b>What → Where → Evidence → Confidence → Risk contribution</b>.</p>
-    <table id="tbl-indicators">
-      <thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th><th>Corrob.</th></tr></thead>
-      <tbody></tbody>
-    </table>
+    <div class="glass-card">
+      <p class="hint">Every indicator: <b>What → Where → Evidence → Confidence → Risk contribution</b>.</p>
+      <table id="tbl-indicators">
+        <thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th><th>Corrob.</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
   </section>
 
   <section id="panel-modules" class="panel">
-    <p class="hint">Module-related detections (unsigned-in-protected, masquerade, staged DLLs).</p>
-    <table id="tbl-modules"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Module &amp; DLL detections (unsigned-in-emulator, proxy/sideloaded DLLs, masquerading system modules).</p>
+      <table id="tbl-modules"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-memory" class="panel">
-    <p class="hint">Read-only memory metadata: executable private regions and threads starting outside any module.</p>
-    <table id="tbl-memory"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Read-only memory &amp; handle inspection: RWX private regions, unbacked threads, and live VM_READ/VM_WRITE handles into protected processes.</p>
+      <table id="tbl-memory"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-files" class="panel">
-    <p class="hint">3rd-party EXEs/DLLs, signature results, static PE traits, and execution artifacts (Prefetch/BAM/UserAssist/Exclusions).</p>
-    <h2>3rd-Party EXEs, DLLs &amp; Staged Binaries</h2>
-    <table id="tbl-thirdparty"><thead><tr><th>Type</th><th>Name</th><th>Path</th><th>Status</th><th>PE / Cheat traits</th><th>SHA-256</th></tr></thead><tbody></tbody></table>
-    <h2>Forensic Execution Traces &amp; Exclusions</h2>
-    <table id="tbl-forensic"><thead><tr><th>Source</th><th>Item</th><th>Detail</th><th>On disk</th></tr></thead><tbody></tbody></table>
-    <h2>All Checked Signatures</h2>
-    <table id="tbl-sigs"><thead><tr><th>Path</th><th>Status</th><th>Publisher</th><th>Chain valid</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <h2>3rd-Party EXEs, DLLs, KeyAuth &amp; Staged Binaries</h2>
+      <table id="tbl-thirdparty"><thead><tr><th>Type</th><th>Name</th><th>Path</th><th>Status</th><th>PE / KeyAuth / Cheat traits</th><th>SHA-256</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>Forensic Execution Traces, USN &amp; Exclusions</h2>
+      <table id="tbl-forensic"><thead><tr><th>Source</th><th>Item</th><th>Detail</th><th>On disk</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>All Checked Signatures</h2>
+      <table id="tbl-sigs"><thead><tr><th>Path</th><th>Status</th><th>Publisher</th><th>Chain valid</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-forensic" class="panel">
-    <p class="hint">Full A-to-Z Windows forensic timeline from PC Day-1 install through present (100% live host artifacts, zero mockup data).</p>
-    <h2>PC Day-1 Baseline &amp; Identity</h2>
-    <pre id="forensic-baseline">Run a Full Forensic scan to capture OS InstallDate, MachineGuid, BIOS &amp; user profiles.</pre>
-    <h2>A-to-Z Chronological Forensic Timeline</h2>
-    <input id="tl-filter" placeholder="Filter timeline (e.g. keyauth, panel, deleted, Downloads, USB)">
-    <table id="tbl-timeline"><thead><tr><th>Timestamp (UTC)</th><th>Category</th><th>Source</th><th>Detail</th></tr></thead><tbody></tbody></table>
-    <h2>Deleted Files, Recycle Bin &amp; Tamper Events</h2>
-    <table id="tbl-deleted"><thead><tr><th>Timestamp</th><th>Source</th><th>Item</th><th>Detail</th></tr></thead><tbody></tbody></table>
-    <h2>Browser Downloads, RunMRU, Recent &amp; PowerShell History</h2>
-    <table id="tbl-downloads"><thead><tr><th>Timestamp</th><th>Source</th><th>Item</th><th>URL / Command / Path</th><th>On disk</th></tr></thead><tbody></tbody></table>
-    <h2>Installed Software History</h2>
-    <table id="tbl-software"><thead><tr><th>Install Date</th><th>Program</th><th>Version</th><th>Publisher</th><th>Location</th></tr></thead><tbody></tbody></table>
-    <h2>USB Devices &amp; Non-OS Firewall Rules</h2>
-    <table id="tbl-usb"><thead><tr><th>Last Seen</th><th>Device</th><th>Serial</th></tr></thead><tbody></tbody></table>
-    <table id="tbl-fw"><thead><tr><th>Action</th><th>Dir</th><th>Rule Name</th><th>Application</th><th>On disk</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <h2>PC Day-1 Baseline &amp; Identity</h2>
+      <pre id="forensic-baseline">Run Full Forensic to capture OS InstallDate, MachineGuid, BIOS &amp; user profiles.</pre>
+    </div>
+    <div class="glass-card">
+      <h2>A-to-Z Chronological Forensic Timeline</h2>
+      <input id="tl-filter" placeholder="Filter timeline (e.g. keyauth, panel, deleted, Downloads, USB, USN)">
+      <table id="tbl-timeline"><thead><tr><th>Timestamp (UTC)</th><th>Category</th><th>Source</th><th>Detail</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>Deleted Files, Recycle Bin, USN &amp; Anti-Forensic Tamper</h2>
+      <table id="tbl-deleted"><thead><tr><th>Timestamp</th><th>Source</th><th>Item</th><th>Detail</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>Browser Downloads, RunMRU, Recent &amp; PowerShell History</h2>
+      <table id="tbl-downloads"><thead><tr><th>Timestamp</th><th>Source</th><th>Item</th><th>URL / Command / Path</th><th>On disk</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>Installed Software History</h2>
+      <table id="tbl-software"><thead><tr><th>Install Date</th><th>Program</th><th>Version</th><th>Publisher</th><th>Location</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>USB Devices &amp; Non-OS Firewall Rules</h2>
+      <table id="tbl-usb"><thead><tr><th>Last Seen</th><th>Device</th><th>Serial</th></tr></thead><tbody></tbody></table>
+      <table id="tbl-fw"><thead><tr><th>Action</th><th>Dir</th><th>Rule Name</th><th>Application</th><th>On disk</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-kernel" class="panel">
-    <p class="hint">UEFI Secure Boot, Boot Configuration (bcdedit), Code Integrity / HVCI / ELAM, BYOVD, Cross-View Rootkit Checks, Minifilters &amp; Tamper-Evident Log Chain.</p>
-    <h2>Kernel, UEFI &amp; Boot Integrity Posture</h2>
-    <pre id="kernel-posture">Run a scan to inspect UEFI Secure Boot, bcdedit, HVCI, ELAM &amp; log integrity chain.</pre>
-    <h2>Loaded &amp; Registered Kernel Drivers (Provenance &amp; Cross-View)</h2>
-    <table id="tbl-kernel-drivers"><thead><tr><th>Name</th><th>Path</th><th>Start</th><th>State</th><th>Signature</th><th>Publisher</th><th>Hidden</th></tr></thead><tbody></tbody></table>
-    <h2>File System Minifilters (fltmc)</h2>
-    <table id="tbl-minifilters"><thead><tr><th>Filter</th><th>Altitude</th><th>Instances</th><th>Frame</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <h2>Kernel, UEFI Secure Boot, HVCI, ELAM &amp; Tamper-Evident Chain</h2>
+      <pre id="kernel-posture">Run a scan to inspect UEFI Secure Boot, bcdedit, HVCI, ELAM &amp; log integrity chain.</pre>
+    </div>
+    <div class="glass-card">
+      <h2>Loaded &amp; Registered Kernel Drivers (Provenance &amp; Cross-View)</h2>
+      <table id="tbl-kernel-drivers"><thead><tr><th>Name</th><th>Path</th><th>Start</th><th>State</th><th>Signature</th><th>Publisher</th><th>Hidden</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>File System Minifilters (fltmc)</h2>
+      <table id="tbl-minifilters"><thead><tr><th>Filter</th><th>Altitude</th><th>Instances</th><th>Frame</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-drivers" class="panel">
-    <p class="hint">Kernel driver inventory + signature failures (highest category weight).</p>
-    <table id="tbl-drivers"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Kernel driver, BYOVD, boot config, and cross-view rootkit findings.</p>
+      <table id="tbl-drivers"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-persistence" class="panel">
-    <p class="hint">Run keys, Winlogon, IFEO, AppInit_DLLs, services, tasks, WMI subscriptions.</p>
-    <table id="tbl-persistence"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Run keys, Winlogon, IFEO, AppInit_DLLs, ServiceDll, services, tasks, WMI subscriptions.</p>
+      <table id="tbl-persistence"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-telemetry" class="panel">
-    <p class="hint">Which of the Windows telemetry sources are reachable right now. Missing sources lower confidence — they never crash the scan.</p>
-    <table id="tbl-telemetry"><thead><tr><th>Source</th><th>Available</th><th>Note</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Which Windows telemetry sources are reachable right now. Missing sources reduce confidence transparently.</p>
+      <table id="tbl-telemetry"><thead><tr><th>Source</th><th>Available</th><th>Note</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-correlation" class="panel">
-    <p class="hint">Subjects clustered by binary, with corroboration factor (independent evidence sources).</p>
-    <table id="tbl-correlation"><thead><tr><th>Subject</th><th>Indicators</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Subjects clustered by binary, with corroboration factor.</p>
+      <table id="tbl-correlation"><thead><tr><th>Subject</th><th>Indicators</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-risk" class="panel">
-    <h2>Score composition</h2>
-    <div id="risk-bars"></div>
+    <div class="glass-card">
+      <h2>Score composition</h2>
+      <div id="risk-bars"></div>
+    </div>
   </section>
 
   <section id="panel-evidence" class="panel">
-    <p class="hint">Raw evidence behind every detection. Filter by subject path:</p>
-    <input id="ev-filter" placeholder="Filter by binary path, SHA-256, or keyword (e.g. panel.exe, keyauth)">
-    <table id="tbl-evidence"><thead><tr><th>ID</th><th>Kind</th><th>Source</th><th>Subject</th><th>Payload</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Raw evidence behind every detection. Filter by binary path, SHA-256, or keyword:</p>
+      <input id="ev-filter" placeholder="Filter by binary path, SHA-256, or keyword (e.g. panel.exe, keyauth)">
+      <table id="tbl-evidence"><thead><tr><th>ID</th><th>Kind</th><th>Source</th><th>Subject</th><th>Payload</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section id="panel-reports" class="panel">
-    <p class="hint">Latest JSON + HTML reports live under <code>data/reports/</code>.</p>
-    <a class="btn primary" href="/api/report" target="_blank">Open latest HTML report</a>
-    <pre id="report-list"></pre>
+    <div class="glass-card">
+      <p class="hint">Latest JSON + HTML reports and tamper-evident ZIP bundles live under <code>data/</code>.</p>
+      <a class="btn primary" href="/api/report" target="_blank"><svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg> Open HTML report</a>
+      <a class="btn" href="/api/export" target="_blank"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export Forensic ZIP</a>
+      <pre id="report-list"></pre>
+    </div>
   </section>
 
   <section id="panel-settings" class="panel">
-    <h2>Active policy</h2><pre id="policy-json"></pre>
-    <h2>Allowlist entries</h2><pre id="allowlist-json"></pre>
+    <div class="glass-card"><h2>Active policy</h2><pre id="policy-json"></pre></div>
+    <div class="glass-card"><h2>Allowlist entries</h2><pre id="allowlist-json"></pre></div>
   </section>
 
   <section id="panel-allowlist" class="panel">
-    <p class="hint">Entries that suppress/dampen risk. Edit <code>config/allowlist.json</code> and re-run a scan.</p>
-    <table id="tbl-allowlist"><thead><tr><th>Kind</th><th>Value</th><th>Action</th><th>Factor</th><th>Reason</th></tr></thead><tbody></tbody></table>
+    <div class="glass-card">
+      <p class="hint">Entries that suppress/dampen risk. Edit <code>config/allowlist.json</code> and re-run a scan.</p>
+      <table id="tbl-allowlist"><thead><tr><th>Kind</th><th>Value</th><th>Action</th><th>Factor</th><th>Reason</th></tr></thead><tbody></tbody></table>
+    </div>
   </section>
 </main>
 

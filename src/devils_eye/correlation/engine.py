@@ -102,11 +102,7 @@ class CorrelationEngine:
                 if p:
                     add(p.lower(), f"event:{ev.source}#{ev.data.get('event_id')}")
         for p, pe in snapshot.pe_files.items():
-            if (
-                pe.get("packers") or pe.get("cheat_keywords") or pe.get("injection_apis")
-                or pe.get("memory_rw_apis") or pe.get("masquerade_original")
-                or pe.get("auth_sdk_hits") or pe.get("kernel_apis")
-            ):
+            if pe.get("packers") or pe.get("cheat_keywords") or pe.get("injection_apis") or pe.get("memory_rw_apis") or pe.get("masquerade_original") or pe.get("auth_sdk_hits") or pe.get("kernel_apis") or pe.get("custom_sig_hits"):
                 view = snapshot.find_process_by_path(p)
                 add(view.key if view else p, "pe_analysis")
         for ov in snapshot.overlays:
@@ -122,7 +118,7 @@ class CorrelationEngine:
             if akind in (
                 "prefetch", "bam", "userassist", "staged_binary",
                 "shimcache", "muicache", "recycle_bin", "browser_download",
-                "recent_lnk", "comdlg_mru",
+                "recent_lnk", "comdlg_mru", "amcache", "usn_journal", "macro_script",
             ) and tkey:
                 add(tkey, f"artifact:{akind}")
         for df in snapshot.defender:
@@ -133,4 +129,8 @@ class CorrelationEngine:
                 add(view.key if view else dpath, f"defender:{comp}")
             elif comp in ("boot_config", "uefi_secure_boot", "code_integrity_hvci_elam", "cross_view_process"):
                 add((df.process_path or comp).lower(), f"kernel_telemetry:{comp}")
+            elif comp in ("live_handle_access", "threat_intel_hit", "macro_tool"):
+                tpath = (df.data.get("source_path") or df.data.get("path") or df.process_path or "").lower()
+                view = snapshot.find_process_by_path(tpath)
+                add(view.key if view else tpath, f"telemetry:{comp}")
         return m

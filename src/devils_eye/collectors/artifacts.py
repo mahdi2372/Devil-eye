@@ -30,6 +30,7 @@ from .base import Collector, PipelineContext
 from .forensic_parsers import filetime_to_unix, format_iso
 from .helpers import expand_windows_path, hash_file, is_self_meipass, powershell_json, ps_quote
 from .pe_inspect import inspect_pe
+from .regf_parser import parse_amcache_entries
 
 WINDIR = os.environ.get("SystemRoot", r"C:\Windows")
 
@@ -503,12 +504,35 @@ class ArtifactCollector(Collector):
             p = Path(found[0])
             try:
                 st = p.stat()
+                if label == "Amcache.hve":
+                    try:
+                        am_entries = parse_amcache_entries(p.read_bytes(), max_entries=600)
+                        for am in am_entries:
+                            r.evidences.append(
+                                Evidence(
+                                    kind="artifact", source="Amcache.hve", collector=self.name,
+                                    process_path=am["path"],
+                                    data={
+                                        "artifact": "amcache",
+                                        "path": am["path"],
+                                        "executable": am["executable"],
+                                        "sha1": am["sha1"],
+                                        "publisher": am["publisher"],
+                                        "version": am["version"],
+                                        "exists_on_disk": Path(am["path"]).exists() if ":" in am["path"] else None,
+                                    },
+                                )
+                            )
+                        r.availability.append(TelemetryAvailability("Amcache.hve", True, f"{len(am_entries)} entries parsed", 0.7, "artifacts"))
+                        continue
+                    except OSError:
+                        r.availability.append(TelemetryAvailability("Amcache.hve", False, "locked by SYSTEM on live Windows (full parsing available in offline mode)", 0.5, "artifacts"))
                 r.evidences.append(
                     Evidence(
                         kind="artifact", source=label, collector=self.name,
                         data={"artifact": "metadata_only", "label": label, "path": str(p),
                               "size": st.st_size, "mtime": st.st_mtime,
-                              "note": "deep parsing delegated to dedicated parser (phase 3)"},
+                              "note": "locked hive or deferred deep parse"},
                     )
                 )
             except OSError:

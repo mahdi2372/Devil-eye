@@ -8,6 +8,7 @@ executing anything or touching process memory.
 
 from __future__ import annotations
 
+import json
 import math
 import ntpath
 import os
@@ -16,6 +17,8 @@ import struct
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from ..core.config import find_bundled
 
 PACKER_SECTION_HINTS = {
     "upx0": "UPX",
@@ -120,6 +123,69 @@ PROXY_DLL_NAMES = {
 }
 
 
+_CUSTOM_SIG_CACHE: Optional[List[Dict[str, Any]]] = None
+
+
+def load_custom_signatures() -> List[Dict[str, Any]]:
+    global _CUSTOM_SIG_CACHE
+    if _CUSTOM_SIG_CACHE is not None:
+        return _CUSTOM_SIG_CACHE
+    path = find_bundled("config", "custom_signatures.json")
+    if not path:
+        _CUSTOM_SIG_CACHE = []
+        return _CUSTOM_SIG_CACHE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        _CUSTOM_SIG_CACHE = list(raw.get("rules") or [])
+    except (OSError, json.JSONDecodeError):
+        _CUSTOM_SIG_CACHE = []
+    return _CUSTOM_SIG_CACHE
+
+
+def match_hex_aob(blob: bytes, hex_pattern: str) -> bool:
+    """Match wildcard AOB pattern like ``'48 8B 05 ?? ?? ?? ?? 48 85 C0'``."""
+    tokens = [t.strip() for t in hex_pattern.split() if t.strip()]
+    if not tokens:
+        return False
+    regex_parts = []
+    for tok in tokens:
+        if tok in ("??", "?"):
+            regex_parts.append(b".")
+        else:
+            try:
+                val = int(tok, 16)
+                regex_parts.append(re.escape(bytes([val])))
+            except ValueError:
+                return False
+    pat = re.compile(b"".join(regex_parts), re.DOTALL)
+    return bool(pat.search(blob))
+
+
+def match_custom_signatures(sample: bytes, utf16_ascii: bytes, tail: bytes = b"") -> List[Dict[str, Any]]:
+    hits: List[Dict[str, Any]] = []
+    tail_u16 = tail.replace(b"\x00", b"") if tail else b""
+    for rule in load_custom_signatures():
+        matched: List[str] = []
+        for s in rule.get("strings") or []:
+            sb = s.encode("utf-8", "ignore")
+            pat = re.compile(re.escape(sb), re.I)
+            if pat.search(sample) or pat.search(utf16_ascii) or (tail and (pat.search(tail) or pat.search(tail_u16))):
+                matched.append(s)
+        for hx in rule.get("hex_patterns") or []:
+            if match_hex_aob(sample, hx) or (tail and match_hex_aob(tail, hx)):
+                matched.append(f"hex:{hx[:24]}")
+        min_m = max(1, int(rule.get("min_matches") or 1))
+        if len(matched) >= min_m:
+            hits.append({
+                "id": rule.get("id") or "YARA-CUSTOM",
+                "name": rule.get("name") or "Custom Signature",
+                "severity": float(rule.get("severity") or 7.0),
+                "confidence": float(rule.get("confidence") or 0.85),
+                "matched": matched,
+            })
+    return hits
+
+
 def _shannon_entropy(data: bytes) -> float:
     if not data:
         return 0.0
@@ -187,6 +253,7 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
         "kernel_apis": [],
         "cheat_keywords": [],
         "auth_sdk_hits": [],
+        "custom_sig_hits": [],
         "version_info": {},
         "masquerade_original": "",
         "size": 0,
@@ -351,5 +418,6 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
         if ntpath.basename(path).lower().startswith("keyauth") and "keyauth_dll" not in auth_hits:
             auth_hits.append("keyauth_dll")
         info["auth_sdk_hits"] = auth_hits
+        info["custom_sig_hits"] = match_custom_signatures(sample, utf16_ascii, tail)
 
     return info

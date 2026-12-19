@@ -32,12 +32,17 @@ class DashboardState:
     def latest(self):
         return self.sessions[-1] if self.sessions else None
 
-    def run_scan(self, mode: str = "scan"):
+    def run_scan(self, mode: str = "scan", adb_check: Optional[bool] = None,
+                 threat_intel: Optional[bool] = None):
         with self.lock:
             if self.running:
                 return None
             self.running = True
         try:
+            if adb_check is not None:
+                self.orchestrator.policy.raw["adb_check"] = bool(adb_check)
+            if threat_intel is not None:
+                self.orchestrator.policy.raw["threat_intel_enabled"] = bool(threat_intel)
             session = self.orchestrator.run(mode=mode)
             self.sessions.append(session)
             return session
@@ -187,12 +192,17 @@ def make_handler(state: DashboardState):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b"{}"
                 try:
-                    mode = json.loads(body or b"{}").get("mode", "scan")
+                    payload = json.loads(body or b"{}")
                 except json.JSONDecodeError:
-                    mode = "scan"
+                    payload = {}
+                mode = payload.get("mode", "scan")
+                adb_check = payload.get("adb_check")
+                threat_intel = payload.get("threat_intel")
                 if state.running:
                     return self._json({"error": "scan already running"}, 409)
-                thread = threading.Thread(target=state.run_scan, args=(mode,), daemon=True)
+                thread = threading.Thread(
+                    target=state.run_scan, args=(mode, adb_check, threat_intel), daemon=True
+                )
                 thread.start()
                 return self._json({"started": True, "mode": mode})
             return self._json({"error": "unknown endpoint"}, 404)

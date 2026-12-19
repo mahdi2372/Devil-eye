@@ -20,9 +20,10 @@ from typing import List
 from ..core.models import CollectorResult, Evidence, TelemetryAvailability
 from .artifacts import ArtifactCollector
 from .base import Collector, PipelineContext
-from .forensic_parsers import format_iso, parse_recycle_bin_i
-from .helpers import hash_file
+from .forensic_parsers import format_iso, parse_recycle_bin_i, parse_shimcache
+from .helpers import expand_windows_path, hash_file
 from .pe_inspect import inspect_pe
+from .regf_parser import iter_hive_subkeys, parse_amcache_entries, read_hive_values
 
 
 class OfflineImageCollector(Collector):
@@ -236,6 +237,75 @@ class OfflineImageCollector(Collector):
                     )
 
     def _scan_hive_metadata(self, win: Path, r: CollectorResult) -> None:
+        am_path = win / "appcompat" / "Programs" / "Amcache.hve"
+        if am_path.is_file():
+            try:
+                for am in parse_amcache_entries(am_path.read_bytes(), max_entries=800):
+                    r.evidences.append(
+                        Evidence(
+                            kind="artifact", source="OfflineAmcache", collector=self.name,
+                            process_path=am["path"],
+                            data={"artifact": "amcache", **am, "exists_on_disk": None},
+                        )
+                    )
+            except OSError:
+                pass
+
+        sw_path = win / "System32" / "config" / "SOFTWARE"
+        if sw_path.is_file():
+            try:
+                raw_sw = sw_path.read_bytes()
+                cv = read_hive_values(raw_sw, r"Microsoft\Windows NT\CurrentVersion")
+                if cv:
+                    r.evidences.append(
+                        Evidence(
+                            kind="artifact", source="OfflineSOFTWARE", collector=self.name,
+                            data={"artifact": "offline_os_info", "product": cv.get("ProductName", ""),
+                                  "install_date": cv.get("InstallDate"), "owner": cv.get("RegisteredOwner", "")},
+                        )
+                    )
+                for val, data in read_hive_values(raw_sw, r"Microsoft\Windows\CurrentVersion\Run").items():
+                    r.evidences.append(
+                        Evidence(
+                            kind="registry", source="OfflineSOFTWARE:Run", collector=self.name,
+                            process_path=expand_windows_path(str(data or "").strip().strip('"').split(" ")[0]),
+                            data={"hive": "HKLM", "key": r"Software\Microsoft\Windows\CurrentVersion\Run",
+                                  "value": val, "data": str(data), "category": "run_key"},
+                        )
+                    )
+            except OSError:
+                pass
+
+        sys_path = win / "System32" / "config" / "SYSTEM"
+        if sys_path.is_file():
+            try:
+                raw_sys = sys_path.read_bytes()
+                ac = read_hive_values(raw_sys, r"ControlSet001\Control\Session Manager\AppCompatCache")
+                if isinstance(ac.get("AppCompatCache"), bytes):
+                    for item in parse_shimcache(ac["AppCompatCache"], max_entries=800):
+                        r.evidences.append(
+                            Evidence(
+                                kind="artifact", source="OfflineShimCache", collector=self.name,
+                                process_path=item["path"],
+                                data={"artifact": "shimcache", **item, "exists_on_disk": None},
+                            )
+                        )
+                for svc in iter_hive_subkeys(raw_sys, r"ControlSet001\Services"):
+                    if svc.get("Type") in (1, 2):
+                        img = expand_windows_path(str(svc.get("ImagePath") or ""))
+                        if img and "\\system32\\drivers\\" not in img.lower():
+                            r.evidences.append(
+                                Evidence(
+                                    kind="driver", source="OfflineServices", collector=self.name,
+                                    process_path=img,
+                                    data={"name": svc.get("_key", ""), "image_path": img,
+                                          "state": "OFFLINE", "start": str(svc.get("Start", "")),
+                                          "signed": None, "publisher": "", "signature_status": ""},
+                                )
+                            )
+            except OSError:
+                pass
+
         for rel in (
             "appcompat/Programs/Amcache.hve",
             "System32/config/SYSTEM",

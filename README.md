@@ -88,7 +88,10 @@ python -m devils_eye monitor --interval 10
 python -m devils_eye forensic
 python -m devils_eye scan --forensic
 
-# Offline mounted Windows image / triage scan:
+# Opt-in Android emulator container check (ADB) + online MalwareBazaar hash check:
+python -m devils_eye scan --forensic --adb-check --threat-intel
+
+# Offline mounted Windows image / triage scan (includes Amcache.hve + SYSTEM/SOFTWARE regf parsing):
 python -m devils_eye offline --root E:\
 
 # Export & cryptographically verify tamper-evident forensic bundle:

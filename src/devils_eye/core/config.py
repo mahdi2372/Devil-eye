@@ -147,6 +147,9 @@ DEFAULT_POLICY: Dict[str, Any] = {
         "telemetry": 0.75,
     },
     "etw_enabled": False,               # opt-in: creating trace sessions has side effects
+    "adb_check": False,                 # opt-in: read-only ADB emulator container inspection
+    "threat_intel_enabled": False,      # opt-in: online SHA-256 lookup (MalwareBazaar/VT)
+    "vt_api_key": "",
     "memory_inspection": "protected",   # none | protected | all
     "pe_inspection": True,
     "third_party_deep_scan": True,

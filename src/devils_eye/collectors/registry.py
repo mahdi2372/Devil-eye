@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import List
 
+from .adb_emulator import AdbEmulatorCollector
 from .artifacts import ArtifactCollector
 from .base import Collector
 from .defender import DefenderCollector
@@ -14,6 +15,7 @@ from .drivers import DriverCollector
 from .etw import EtwCollector
 from .eventlog import EventLogCollector
 from .forensics import ForensicTimelineCollector
+from .handles import HandleAndUsnCollector
 from .kernel_boot import KernelBootCollector
 from .memory import MemoryCollector
 from .modules import ModuleCollector
@@ -35,6 +37,7 @@ def all_collectors() -> List[Collector]:
         ServiceCollector(),
         DriverCollector(),
         KernelBootCollector(),
+        HandleAndUsnCollector(),
         OverlayCollector(),
         SignatureCollector(),
         MemoryCollector(),
@@ -48,4 +51,5 @@ def all_collectors() -> List[Collector]:
         EtwCollector(),
         ArtifactCollector(),
         ForensicTimelineCollector(),
+        AdbEmulatorCollector(),
     ]

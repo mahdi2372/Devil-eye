@@ -1,0 +1,32 @@
+{
+  "_comment": "User-extensible YARA-lite byte/AOB & string signature rules. Hex wildcards use '??'.",
+  "rules": [
+    {
+      "id": "YARA-FF-KEYAUTH-V1",
+      "name": "KeyAuth C#/C++ API Initialization Signature",
+      "severity": 8.0,
+      "confidence": 0.9,
+      "strings": ["keyauth.win/api/", "keyauth.cc/api/", "KeyAuthApp"],
+      "hex_patterns": [],
+      "min_matches": 1
+    },
+    {
+      "id": "YARA-FF-PANEL-AOB",
+      "name": "Free Fire Emulator External Aimbot/AOB Pattern Signature",
+      "severity": 8.5,
+      "confidence": 0.88,
+      "strings": ["HD-Player.exe", "libil2cpp", "aimbot", "headshot", "aobscan"],
+      "hex_patterns": [],
+      "min_matches": 2
+    },
+    {
+      "id": "YARA-KRN-KDMAPPER",
+      "name": "Manual Driver Mapper (kdmapper / drvmap) Signature",
+      "severity": 9.0,
+      "confidence": 0.9,
+      "strings": ["iqvw64e.sys", "NtLoadDriver", "AllocatePool", "kdmapper"],
+      "hex_patterns": [],
+      "min_matches": 2
+    }
+  ]
+}

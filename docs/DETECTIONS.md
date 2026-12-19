@@ -150,6 +150,17 @@ coverage-scaled picture.
 | **Severity** | 6.5 / 10 |
 | **Risk contribution** | High: catches Free Fire panel EXEs/DLLs executed, downloaded, or deleted before inspection. |
 
+### DE-HWID-001 — HWID spoofer tool or spoofed hardware serial anomaly
+
+| Aspect | Detail |
+|---|---|
+| **What** | Execution/presence of an HWID/MAC/VolumeID spoofer or manual driver mapper, or spoofed disk serial strings. |
+| **Where** | Execution artifacts, processes, drivers, and Win32_DiskDrive. |
+| **Evidence** | Artifact / process / hardware telemetry. |
+| **Base confidence** | 0.85 |
+| **Severity** | 8.0 / 10 |
+| **Risk contribution** | High: HWID spoofers and kdmapper are standard companions to paid cheat panels and ban evasion. |
+
 ### DE-PE-001 — Packed, high-entropy, or PyInstaller-bundled unsigned binary
 
 | Aspect | Detail |
@@ -171,6 +182,28 @@ coverage-scaled picture.
 | **Base confidence** | 0.8 |
 | **Severity** | 7.5 / 10 |
 | **Risk contribution** | High: direct static fingerprint of external memory panels, DLL injectors, or disguised loaders. |
+
+### DE-SIG-002 — Custom YARA-lite byte/AOB or string signature match
+
+| Aspect | Detail |
+|---|---|
+| **What** | A binary matched a custom byte/AOB or string signature rule from config/custom_signatures.json. |
+| **Where** | Static PE / binary byte scanner. |
+| **Evidence** | Signature / staged binary PE inspection evidence. |
+| **Base confidence** | 0.88 |
+| **Severity** | 8.0 / 10 |
+| **Risk contribution** | High: direct signature match for known Free Fire panels, KeyAuth loaders, or manual driver mappers. |
+
+### DE-USN-001 — NTFS USN Journal shows deleted or suspicious executable activity
+
+| Aspect | Detail |
+|---|---|
+| **What** | NTFS USN Journal records recent creation, rename, or Shift+Delete removal of a suspicious panel/cheat/driver file. |
+| **Where** | NTFS Volume Change Journal (FSCTL_READ_USN_JOURNAL). |
+| **Evidence** | USN Journal record (filename, reason flags, timestamp). |
+| **Base confidence** | 0.8 |
+| **Severity** | 7.0 / 10 |
+| **Risk contribution** | High: detects files deleted via Shift+Delete even after Prefetch/Recycle Bin avoidance. |
 
 ## Category: `memory_integrity`
 
@@ -195,6 +228,17 @@ coverage-scaled picture.
 | **Base confidence** | 0.85 |
 | **Severity** | 9.0 / 10 |
 | **Risk contribution** | Very high: legitimate threads start inside ntdll/CLR/loader stubs. |
+
+### DE-MEM-003 — Live external process holds VM_READ/VM_WRITE handle on protected target
+
+| Aspect | Detail |
+|---|---|
+| **What** | Native handle table audit found an external unsigned/3rd-party process holding an open memory-access handle to a protected game or emulator. |
+| **Where** | SystemExtendedHandleInformation (live kernel handle table, no Sysmon required). |
+| **Evidence** | Native handle telemetry + source process evidence. |
+| **Base confidence** | 0.88 |
+| **Severity** | 8.5 / 10 |
+| **Risk contribution** | Very high: external aimbot/ESP Free Fire panels open PROCESS_VM_READ/WRITE handles directly into HD-Player.exe. |
 
 ## Category: `module_integrity`
 
@@ -303,6 +347,17 @@ coverage-scaled picture.
 
 ## Category: `process_integrity`
 
+### DE-ADB-001 — Suspicious root, Frida, GameGuardian, or .so mod inside Android emulator
+
+| Aspect | Detail |
+|---|---|
+| **What** | Read-only ADB inspection of the running Android emulator found Frida, GameGuardian, Magisk/su root, or dropped .so binaries in /data/local/tmp. |
+| **Where** | Emulator Android container via ADB (opt-in). |
+| **Evidence** | ADB read-only shell inspection telemetry. |
+| **Base confidence** | 0.9 |
+| **Severity** | 8.5 / 10 |
+| **Risk contribution** | Very high: direct in-emulator hooking/memory editing framework targeting Free Fire. |
+
 ### DE-FF-001 — Transparent topmost overlay or Free Fire panel window
 
 | Aspect | Detail |
@@ -313,6 +368,17 @@ coverage-scaled picture.
 | **Base confidence** | 0.8 |
 | **Severity** | 7.5 / 10 |
 | **Risk contribution** | High: external ESP/aimbot panels draw WS_EX_TOPMOST+WS_EX_LAYERED+WS_EX_TRANSPARENT overlays or panel GUIs. |
+
+### DE-MAC-001 — Macro, AutoHotkey, or automated recoil/input script detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | AutoHotkey, Python input automation (pynput/pyautogui), TinyTask, or .ahk/.amc macro scripts were detected. |
+| **Where** | Running processes + Downloads/Desktop/Documents + execution artifacts. |
+| **Evidence** | Process or staged macro script artifact. |
+| **Base confidence** | 0.78 |
+| **Severity** | 6.0 / 10 |
+| **Risk contribution** | Medium-high: used for automated drag/headshot/no-recoil macros in Free Fire. |
 
 ### DE-PROC-001 — Unsigned executable outside trusted directories
 
@@ -399,6 +465,17 @@ coverage-scaled picture.
 | **Severity** | 7.0 / 10 |
 | **Risk contribution** | High: Free Fire panel loaders routinely instruct users to add Defender exclusions for Downloads/Temp/.exe. |
 
+### DE-FOR-001 — Anti-forensic evidence wiping or cleaner tool detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | Prefetch appears wiped (<15 entries on aged OS) or anti-forensic cleaners (CCleaner/BleachBit/wevtutil/deletejournal) were executed. |
+| **Where** | Prefetch directory count + execution artifacts / PSReadLine / Installed software. |
+| **Evidence** | Prefetch health or cleaner execution artifact. |
+| **Base confidence** | 0.85 |
+| **Severity** | 8.0 / 10 |
+| **Risk contribution** | High: clearing Prefetch/USN/EventLogs right before a tournament PC check is strong evasion behavior. |
+
 ### DE-KRN-007 — Kernel driver load or Code Integrity enforcement telemetry event
 
 | Aspect | Detail |
@@ -453,6 +530,17 @@ coverage-scaled picture.
 | **Base confidence** | 0.9 |
 | **Severity** | 8.5 / 10 |
 | **Risk contribution** | Very high: clearing event logs or turning off Defender is a strong indicator of PC-check evasion or loader prep. |
+
+### DE-TI-001 — Online Threat-Intel (MalwareBazaar / VirusTotal) flagged binary SHA-256
+
+| Aspect | Detail |
+|---|---|
+| **What** | Opt-in online SHA-256 lookup matched a known malicious family on MalwareBazaar or VirusTotal. |
+| **Where** | Online hash reputation check (hash-only, no file upload). |
+| **Evidence** | Threat-Intel API response tied to local SHA-256. |
+| **Base confidence** | 0.92 |
+| **Severity** | 9.0 / 10 |
+| **Risk contribution** | Critical: independent external malware intelligence confirms known malicious binary. |
 
 ## Category: `wmi`
 

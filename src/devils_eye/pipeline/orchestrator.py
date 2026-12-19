@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from ..allowlist.reputation import ReputationService
+from ..allowlist.threat_intel import ThreatIntelService
 from ..collectors import all_collectors, run_collector
 from ..collectors.base import PipelineContext
 from ..core.config import Policy, default_workspace
@@ -74,10 +75,18 @@ class ScanSession:
 
 class Orchestrator:
     def __init__(self, policy: Optional[Policy] = None, workspace: Optional[Path] = None,
-                 etw: bool = False):
+                 etw: bool = False, adb_check: Optional[bool] = None,
+                 threat_intel: Optional[bool] = None, vt_api_key: str = ""):
         self.policy = policy or Policy.load()
         if etw:
             self.policy.raw["etw_enabled"] = True
+        if adb_check is not None:
+            self.policy.raw["adb_check"] = bool(adb_check)
+        if threat_intel is not None:
+            self.policy.raw["threat_intel_enabled"] = bool(threat_intel)
+        if vt_api_key:
+            self.policy.raw["vt_api_key"] = vt_api_key
+            self.policy.raw["threat_intel_enabled"] = True
         self.workspace = Path(workspace) if workspace else default_workspace()
         self.store = EvidenceStore(self.workspace / "evidence.db")
         self._known_subjects: set = set()
@@ -125,6 +134,12 @@ class Orchestrator:
 
         # 4. normalization
         snapshot = Normalizer().build(evidences, self.policy.protected_names)
+
+        # 4'. opt-in online threat intelligence hash enrichment
+        ti_evs = ThreatIntelService(self.policy).enrich(snapshot)
+        if ti_evs:
+            self.store.add_evidence(session.scan_id, ti_evs)
+            session.evidence_count += len(ti_evs)
 
         # 5. correlation
         # (indicators first, then grouped — grouping needs fired indicators)

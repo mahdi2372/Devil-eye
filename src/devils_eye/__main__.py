@@ -31,7 +31,13 @@ def _load_policy(args) -> Policy:
 def cmd_scan(args) -> int:
     from .pipeline.orchestrator import Orchestrator
 
-    orch = Orchestrator(policy=_load_policy(args), etw=args.etw)
+    orch = Orchestrator(
+        policy=_load_policy(args),
+        etw=args.etw,
+        adb_check=True if getattr(args, "adb_check", False) else None,
+        threat_intel=True if getattr(args, "threat_intel", False) else None,
+        vt_api_key=getattr(args, "vt_api_key", "") or "",
+    )
     mode = "forensic" if getattr(args, "forensic", False) else "scan"
     session = orch.run(mode=mode)
     v = session.verdict
@@ -205,6 +211,10 @@ def main(argv=None) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--policy", type=str, default=None, help="path to a policy JSON file")
     common.add_argument("--etw", action="store_true", help="opt-in: enable ETW trace capture")
+    common.add_argument("--adb-check", action="store_true", help="opt-in: read-only Android emulator ADB check")
+    common.add_argument("--threat-intel", action="store_true", help="opt-in: online SHA-256 MalwareBazaar lookup")
+    common.add_argument("--vt-api-key", type=str, default="", help="opt-in: VirusTotal API key for hash lookup")
+    common.add_argument("--elevate", action="store_true", help="request Windows UAC elevation if not admin")
     common.add_argument("--verbose", action="store_true")
 
     p_scan = sub.add_parser("scan", parents=[common], help="one-shot full scan")
@@ -251,6 +261,15 @@ def main(argv=None) -> int:
     import logging
 
     setup_logging(logging.DEBUG if getattr(args, "verbose", False) else logging.INFO)
+    if getattr(args, "elevate", False):
+        from .core.platform_info import is_elevated, is_windows
+        if is_windows() and not is_elevated():
+            import ctypes
+            rest = [a for a in (argv if argv is not None else sys.argv[1:]) if a != "--elevate"]
+            params = " ".join(f'"{x}"' if " " in x else x for x in rest)
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
+            if rc > 32:
+                return 0
     if getattr(args, "func", None) is None:
         # No subcommand → one-click experience (double-click on the EXE).
         return cmd_oneclick()

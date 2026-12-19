@@ -129,6 +129,7 @@ class ReportBuilder:
             "installed_software": self._installed_software(snapshot),
             "usb_devices": self._usb_devices(snapshot),
             "firewall_rules": self._firewall_rules(snapshot),
+            "tournament_summary": self._tournament_summary(session, snapshot, processes, active),
             "drivers": [
                 {"name": ev.data.get("name"), "path": ev.data.get("image_path"),
                  "state": ev.data.get("state"), "start": ev.data.get("start"),
@@ -269,6 +270,7 @@ class ReportBuilder:
             for m in p.get("minifilters", [])
         ]
         sys_ov = p.get("system_overview", {})
+        tsum = p.get("tournament_summary") or {}
         profiles_txt = ", ".join(pr.get("user", "") for pr in (sys_ov.get("user_profiles") or [])) or "—"
         drv_rows = [
             [d["name"], d["path"], d["state"], d["signature"]] for d in p["drivers"]
@@ -307,8 +309,9 @@ class ReportBuilder:
 <title>Devil's Eye — Integrity Report {esc(p["scan"]["scan_id"])}</title>
 <style>
 :root {{
-  --bg:#07090f; --panel:rgba(255,255,255,.035); --panel2:rgba(255,255,255,.06);
-  --border:rgba(255,255,255,.08); --text:#e8eaf0; --muted:#8b93a7;
+  --bg:#06080f; --panel:linear-gradient(155deg,rgba(255,255,255,.075),rgba(255,255,255,.02));
+  --panel2:rgba(255,255,255,.07);
+  --border:rgba(255,255,255,.13); --text:#eef2ff; --muted:#94a3b8;
   --accent:{color}; --glow:{glow};
 }}
 * {{ box-sizing:border-box; }}
@@ -319,29 +322,33 @@ body {{
 body::before {{
   content:""; position:fixed; inset:0; z-index:-1;
   background:
-    radial-gradient(900px 500px at 85% -10%, rgba(231,76,60,.14), transparent 60%),
-    radial-gradient(700px 420px at -10% 30%, rgba(124,58,237,.12), transparent 60%),
-    radial-gradient(800px 500px at 50% 115%, rgba(37,99,235,.10), transparent 60%);
+    radial-gradient(900px 520px at 86% -8%, rgba(239,68,68,.18), transparent 60%),
+    radial-gradient(760px 480px at -8% 28%, rgba(124,58,237,.17), transparent 60%),
+    radial-gradient(820px 520px at 52% 112%, rgba(6,182,212,.14), transparent 60%);
 }}
-.wrap {{ max-width:1080px; margin:0 auto; padding:34px 26px 80px; }}
+.wrap {{ max-width:1120px; margin:0 auto; padding:34px 26px 80px; }}
 header.hero {{
-  display:flex; align-items:center; gap:16px; padding:8px 0 26px;
-  border-bottom:1px solid var(--border); margin-bottom:26px;
+  display:flex; align-items:center; gap:16px; padding:12px 18px 20px;
+  background:var(--panel); border:1px solid var(--border); border-radius:20px;
+  backdrop-filter:blur(22px) saturate(160%); -webkit-backdrop-filter:blur(22px) saturate(160%);
+  box-shadow:0 20px 50px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.22);
+  margin-bottom:24px;
 }}
 .logo {{
-  width:52px; height:52px; border-radius:14px; display:grid; place-items:center;
-  font-size:27px; background:linear-gradient(145deg,#1a1030,#0c0f1d);
-  border:1px solid var(--border); box-shadow:0 0 34px rgba(231,76,60,.35);
+  width:52px; height:52px; border-radius:15px; display:grid; place-items:center;
+  background:linear-gradient(145deg,rgba(239,68,68,.24),rgba(124,58,237,.22));
+  border:1px solid rgba(255,255,255,.18); box-shadow:0 0 34px rgba(239,68,68,.32), inset 0 1px 0 rgba(255,255,255,.25);
 }}
 .hero h1 {{ margin:0; font-size:21px; letter-spacing:.02em; }}
-.hero h1 b {{ background:linear-gradient(90deg,#ff5c4d,#c084fc); -webkit-background-clip:text; background-clip:text; color:transparent; }}
-.hero .sub {{ color:var(--muted); font-size:12.5px; letter-spacing:.06em; }}
+.hero h1 b {{ background:linear-gradient(90deg,#ff6b6b,#c084fc,#38bdf8); -webkit-background-clip:text; background-clip:text; color:transparent; }}
+.hero .sub {{ color:var(--muted); font-size:12.5px; letter-spacing:.05em; }}
 .verdict-hero {{
   display:grid; grid-template-columns:1fr 240px; gap:22px; margin-bottom:26px;
 }}
 .card {{
-  background:var(--panel); border:1px solid var(--border); border-radius:18px;
-  padding:20px 22px; backdrop-filter:blur(8px);
+  background:var(--panel); border:1px solid var(--border); border-radius:20px;
+  padding:20px 22px; backdrop-filter:blur(22px) saturate(160%); -webkit-backdrop-filter:blur(22px) saturate(160%);
+  box-shadow:0 18px 42px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.2);
 }}
 .verdict-card {{ position:relative; overflow:hidden; }}
 .verdict-card::after {{
@@ -431,9 +438,9 @@ footer {{
 </style></head><body><div class="wrap">
 
 <header class="hero">
-  <div class="logo">😈</div>
+  <div class="logo"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ff6b6b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3.2" fill="rgba(192,132,252,.35)" stroke="#c084fc"/><path d="M5 4l3 3M19 4l-3 3"/></svg></div>
   <div>
-    <h1><b>Devil's Eye</b> — Integrity Report</h1>
+    <h1><b>Devil's Eye</b> — Integrity &amp; Forensic Report</h1>
     <div class="sub">
       SCAN {esc(p["scan"]["scan_id"])} · MODE {esc(p["scan"]["mode"].upper())} · {esc(p["generated"])} ·
       HOST {esc(str(p["system_overview"]["hostname"]))} · {esc(str(p["system_overview"]["os"]))}
@@ -461,6 +468,16 @@ footer {{
 </section>
 
 <section class="kpis">{kpi_html}</section>
+
+<h2>Tournament PC-Check Summary</h2>
+<div class="card"><p style="margin:0">
+  <b>PC-Check Status:</b> <span class="verdict-pill">{esc(str(tsum.get("status", "PASS")))}</span> ·
+  <b>Elevated Admin:</b> {esc(str(tsum.get("elevated")))} ·
+  <b>Running Emulators:</b> {esc(", ".join(tsum.get("running_emulators") or []) or "none")} ·
+  <b>Panel / KeyAuth / DLL Hits:</b> {esc(str(tsum.get("panel_or_keyauth_hits", 0)))} ·
+  <b>Kernel / BYOVD Hits:</b> {esc(str(tsum.get("kernel_or_byovd_hits", 0)))} ·
+  <b>Deleted / Wipe Traces:</b> {esc(str(tsum.get("deleted_or_wipe_hits", 0)))}
+</p></div>
 
 <h2>PC Day-1 Baseline &amp; Identity</h2>
 <div class="card"><p style="margin:0">
@@ -559,6 +576,26 @@ footer {{
 </div></body></html>'''
 
     @staticmethod
+    def _tournament_summary(session, snapshot, processes, active_indicators) -> Dict:
+        verdict_lvl = session.verdict.level if session.verdict else "CLEAN"
+        status = "FAIL" if verdict_lvl in ("HIGH RISK", "CRITICAL") else "REVIEW" if verdict_lvl == "SUSPICIOUS" else "PASS"
+        emus = sorted({p.name for p in processes if p.protected})
+        panel_hits = sum(1 for i in active_indicators if i.rule_id in ("DE-PE-001", "DE-PE-002", "DE-AUTH-001", "DE-FF-001", "DE-FF-002", "DE-MOD-001", "DE-MOD-004", "DE-MEM-003", "DE-SIG-002"))
+        kernel_hits = sum(1 for i in active_indicators if i.rule_id.startswith("DE-KRN-") or i.rule_id == "DE-DRV-001")
+        wipe_hits = sum(1 for i in active_indicators if i.rule_id in ("DE-FILE-002", "DE-USN-001", "DE-FOR-001", "DE-TEL-004"))
+        elevated = snapshot.system[0].data.get("elevated") if snapshot.system else None
+        return {
+            "status": status,
+            "verdict_level": verdict_lvl,
+            "score": session.verdict.score if session.verdict else 0.0,
+            "elevated": elevated,
+            "running_emulators": emus,
+            "panel_or_keyauth_hits": panel_hits,
+            "kernel_or_byovd_hits": kernel_hits,
+            "deleted_or_wipe_hits": wipe_hits,
+        }
+
+    @staticmethod
     def _kernel_posture(snapshot, store, scan_id: str) -> Dict:
         out: Dict = {
             "tamper_chain": store.verify_integrity_chain(scan_id) if store else {},
@@ -601,6 +638,8 @@ footer {{
         tags: List[str] = []
         if pe.get("auth_sdk_hits"):
             tags.append("auth:" + ",".join(pe["auth_sdk_hits"]))
+        if pe.get("custom_sig_hits"):
+            tags.append("sig:" + ",".join(h.get("id", "") for h in pe["custom_sig_hits"]))
         if pe.get("packers"):
             tags.append("pack:" + ",".join(pe["packers"]))
         if pe.get("cheat_keywords"):
@@ -670,17 +709,19 @@ footer {{
         for art in snapshot.artifacts:
             d = art.data
             akind = d.get("artifact") or ""
-            if akind in ("prefetch", "bam", "userassist", "shimcache", "muicache"):
+            if akind in ("prefetch", "bam", "userassist", "shimcache", "muicache", "amcache", "usn_journal"):
                 exists = d.get("exists_on_disk")
-                ts_iso = d.get("last_run_iso") or d.get("last_modified_iso") or ""
-                detail = d.get("path") or f"run_count={d.get('run_count', 0)}"
+                ts_iso = d.get("last_run_iso") or d.get("last_modified_iso") or d.get("ts_iso") or ""
+                detail = d.get("path") or d.get("name") or f"run_count={d.get('run_count', 0)}"
+                if akind == "usn_journal":
+                    detail = f"drive={d.get('drive')}: deleted={d.get('deleted')} created={d.get('created')}"
                 if ts_iso:
                     detail = f"{detail} ({ts_iso})"
                 rows.append({
                     "source": akind.upper(),
-                    "item": d.get("executable") or d.get("path") or "",
+                    "item": d.get("executable") or d.get("name") or d.get("path") or "",
                     "detail": detail,
-                    "on_disk": "Yes" if exists is True else "No (deleted)" if exists is False else "Unknown",
+                    "on_disk": "Deleted" if d.get("deleted") else ("Yes" if exists is True else "No (deleted)" if exists is False else "Unknown"),
                 })
         for df in snapshot.defender:
             if df.data.get("component") == "defender_exclusion":
@@ -774,6 +815,10 @@ footer {{
             elif ak == "recent_lnk" and d.get("ts"):
                 add(d.get("ts"), "File Access", "RecentShortcut",
                     f"{d.get('path')} (exists={d.get('exists_on_disk')})", d.get("ts_iso") or "")
+            elif ak == "usn_journal" and d.get("ts"):
+                add(d.get("ts"), "USN Journal", f"Drive {d.get('drive')}:",
+                    f"{d.get('name')} (deleted={d.get('deleted')}, created={d.get('created')})",
+                    d.get("ts_iso") or "")
             elif ak == "recycle_bin" and d.get("deleted_ts"):
                 add(d.get("deleted_ts"), "Deleted", "RecycleBin ($I)",
                     f"Deleted: {d.get('path')} ({d.get('size')} bytes)",
@@ -816,12 +861,19 @@ footer {{
                     "item": d.get("executable") or "",
                     "detail": f"{d.get('path')} ({d.get('size')} bytes)",
                 })
-            elif ak in ("bam", "userassist", "shimcache", "muicache", "browser_download", "recent_lnk") and d.get("exists_on_disk") is False:
+            elif ak in ("bam", "userassist", "shimcache", "muicache", "browser_download", "recent_lnk", "amcache") and d.get("exists_on_disk") is False:
                 rows.append({
                     "time_iso": d.get("last_run_iso") or d.get("last_modified_iso") or d.get("ts_iso") or "—",
                     "source": f"{ak.upper()} (deleted)",
                     "item": d.get("executable") or "",
                     "detail": d.get("path") or "",
+                })
+            elif ak == "usn_journal" and d.get("deleted"):
+                rows.append({
+                    "time_iso": d.get("ts_iso") or "—",
+                    "source": f"USN ({d.get('drive')}:)",
+                    "item": d.get("name") or "",
+                    "detail": f"NTFS USN deleted (reason={d.get('reason')})",
                 })
         for ev in snapshot.events:
             eid = ev.data.get("event_id")

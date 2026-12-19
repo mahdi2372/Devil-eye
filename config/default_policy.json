@@ -28,5 +28,7 @@
   "third_party_deep_scan": true,
   "overlay_inspection": true,
   "etw_enabled": false,
+  "adb_check": false,
+  "threat_intel_enabled": false,
   "score_thresholds": {"low": 10.0, "suspicious": 25.0, "high": 50.0, "critical": 75.0}
 }
