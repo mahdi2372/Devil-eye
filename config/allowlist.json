@@ -14,7 +14,6 @@
     {"kind": "publisher", "value": "Google LLC", "action": "dampen", "factor": 0.15, "reason": "Google components / Chrome"},
     {"kind": "publisher", "value": "OBS", "action": "dampen", "factor": 0.2, "reason": "streaming / capture software"},
     {"kind": "directory", "value": "C:\\Windows\\System32", "action": "dampen", "factor": 0.1, "reason": "OS directory"},
-    {"kind": "directory", "value": "C:\\Windows\\SysWOW64", "action": "dampen", "factor": 0.1, "reason": "OS directory"},
-    {"kind": "hash", "value": "4444444444444444444444444444444444444444444444444444444444444444", "action": "dampen", "factor": 0.1, "reason": "trusted OS shell"}
+    {"kind": "directory", "value": "C:\\Windows\\SysWOW64", "action": "dampen", "factor": 0.1, "reason": "OS directory"}
   ]
 }

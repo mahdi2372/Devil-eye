@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -104,3 +105,26 @@ def file_metadata(path: str) -> Dict[str, Any]:
         return {"size": st.st_size, "mtime": st.st_mtime, "ctime": st.st_ctime}
     except OSError:
         return {}
+
+
+def is_self_process(pid: Optional[int] = None, path: str = "") -> bool:
+    """True only for the currently running Devil's Eye process (and its
+    frozen PyInstaller bootloader parent) so self-signatures don't self-flag."""
+    if pid is not None and pid == os.getpid():
+        return True
+    if getattr(sys, "frozen", False):
+        exe_low = os.path.abspath(sys.executable).lower()
+        if path and os.path.abspath(path).lower() == exe_low:
+            if pid is None or pid in (os.getpid(), os.getppid()):
+                return True
+    return False
+
+
+def is_self_meipass(path: str) -> bool:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass or not path:
+        return False
+    try:
+        return os.path.abspath(path).lower().startswith(os.path.abspath(meipass).lower())
+    except OSError:
+        return False

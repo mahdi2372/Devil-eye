@@ -109,7 +109,11 @@ class CorrelationEngine:
             ash = (art.data.get("sha256") or art.hash_sha256 or "").lower()
             view = snapshot.find_process_by_path(apath)
             tkey = view.key if view else (ash or apath)
-            if akind in ("prefetch", "bam", "userassist", "staged_binary") and tkey:
+            if akind in (
+                "prefetch", "bam", "userassist", "staged_binary",
+                "shimcache", "muicache", "recycle_bin", "browser_download",
+                "recent_lnk", "comdlg_mru",
+            ) and tkey:
                 add(tkey, f"artifact:{akind}")
         for df in snapshot.defender:
             comp = df.data.get("component") or ""

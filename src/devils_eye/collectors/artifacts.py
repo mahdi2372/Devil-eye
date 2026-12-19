@@ -26,7 +26,8 @@ from typing import Dict, List
 from ..core.models import CollectorResult, Evidence, TelemetryAvailability
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import expand_windows_path, hash_file, powershell_json, ps_quote
+from .forensic_parsers import filetime_to_unix, format_iso
+from .helpers import expand_windows_path, hash_file, is_self_meipass, powershell_json, ps_quote
 from .pe_inspect import inspect_pe
 
 WINDIR = os.environ.get("SystemRoot", r"C:\Windows")
@@ -108,17 +109,18 @@ class ArtifactCollector(Collector):
         r = self._result()
         if not is_windows():
             return r
-        self._prefetch(r)
+        forensic = ctx.mode == "forensic"
+        self._prefetch(r, limit=0 if forensic else 300)
         self._bam_dam(r)
         self._userassist(r)
-        self._staged_binaries(r, ctx)
+        self._staged_binaries(r, ctx, limit=250 if forensic else 80)
         self._hosts(r)
         self._metadata_targets(r)
         r.metrics = {"artifacts": len(r.evidences)}
         return r
 
     # ------------------------------------------------------------------
-    def _prefetch(self, r: CollectorResult) -> None:
+    def _prefetch(self, r: CollectorResult, limit: int = 300) -> None:
         pf_dir = Path(WINDIR) / "Prefetch"
         if not pf_dir.is_dir():
             r.availability.append(
@@ -131,10 +133,17 @@ class ArtifactCollector(Collector):
         except OSError:
             r.availability.append(TelemetryAvailability("Prefetch", False, "access denied", self.weight, "artifacts"))
             return
-        for entry in entries[:300]:
+        selected = entries if limit <= 0 else entries[:limit]
+        for entry in selected:
             parsed = self._parse_prefetch(entry)
             if parsed is None:
                 continue
+            try:
+                st = entry.stat()
+                parsed.setdefault("created_ts", st.st_ctime)
+                parsed.setdefault("created_iso", format_iso(st.st_ctime))
+            except OSError:
+                pass
             count += 1
             r.evidences.append(
                 Evidence(
@@ -190,11 +199,14 @@ class ArtifactCollector(Collector):
                 rc_d0 = struct.unpack_from("<I", data, 208)[0]
                 rc_c8 = struct.unpack_from("<I", data, 200)[0]
                 run_count = rc_c8 if (version == 30 and rc_c8 and rc_d0 == 0) else rc_d0
+            last_ts = filetime_to_unix(last_run)
             return {
                 "executable": name,
                 "run_count": run_count,
                 "version": version,
                 "last_run_filetime": last_run,
+                "last_run_ts": last_ts,
+                "last_run_iso": format_iso(last_ts),
                 "file": str(path),
             }
         except (struct.error, UnicodeDecodeError):
@@ -239,6 +251,7 @@ class ArtifactCollector(Collector):
                             norm_path = self._device_path_to_dos(val)
                             exists = Path(norm_path).exists() if ":" in norm_path else None
                             last_ft = struct.unpack_from("<Q", raw, 0)[0] if isinstance(raw, bytes) and len(raw) >= 8 else 0
+                            last_ts = filetime_to_unix(last_ft)
                             found += 1
                             r.evidences.append(
                                 Evidence(
@@ -253,6 +266,8 @@ class ArtifactCollector(Collector):
                                         "raw_path": val,
                                         "executable": os.path.basename(norm_path),
                                         "last_run_filetime": last_ft,
+                                        "last_run_ts": last_ts,
+                                        "last_run_iso": format_iso(last_ts),
                                         "exists_on_disk": exists,
                                     },
                                 )
@@ -317,6 +332,8 @@ class ArtifactCollector(Collector):
                         path = expand_windows_path(decoded)
                         exists = Path(path).exists() if (":" in path and not path.startswith("{")) else None
                         run_count = struct.unpack_from("<I", raw, 4)[0] if isinstance(raw, bytes) and len(raw) >= 8 else 0
+                        last_ft = struct.unpack_from("<Q", raw, 60)[0] if isinstance(raw, bytes) and len(raw) >= 68 else 0
+                        last_ts = filetime_to_unix(last_ft)
                         found += 1
                         r.evidences.append(
                             Evidence(
@@ -329,6 +346,8 @@ class ArtifactCollector(Collector):
                                     "path": path,
                                     "executable": os.path.basename(path),
                                     "run_count": run_count,
+                                    "last_run_ts": last_ts,
+                                    "last_run_iso": format_iso(last_ts),
                                     "exists_on_disk": exists,
                                 },
                             )
@@ -342,13 +361,15 @@ class ArtifactCollector(Collector):
         )
 
     # ------------------------------------------------------------------
-    def _staged_binaries(self, r: CollectorResult, ctx: PipelineContext) -> None:
+    def _staged_binaries(self, r: CollectorResult, ctx: PipelineContext, limit: int = 80) -> None:
         """Scan high-risk user staging directories (depth<=2) for 3rd-party EXEs/DLLs."""
         dirs: List[Path] = []
         for env_key, sub in (
             ("TEMP", ""),
             ("USERPROFILE", "Downloads"),
             ("USERPROFILE", "Desktop"),
+            ("USERPROFILE", "Documents"),
+            ("APPDATA", ""),
             ("PUBLIC", ""),
         ):
             base = os.environ.get(env_key)
@@ -362,12 +383,15 @@ class ArtifactCollector(Collector):
         for d in dirs:
             try:
                 for p in d.iterdir():
+                    if is_self_meipass(str(p)):
+                        continue
                     if p.is_file() and p.suffix.lower() in (".exe", ".dll"):
                         found_files.append(p)
                     elif p.is_dir():
-                        # 1 level deep inside Downloads/Temp/_MEI*
                         try:
                             for child in p.iterdir():
+                                if is_self_meipass(str(child)):
+                                    continue
                                 if child.is_file() and child.suffix.lower() in (".exe", ".dll"):
                                     found_files.append(child)
                         except OSError:
@@ -377,7 +401,7 @@ class ArtifactCollector(Collector):
         found_files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
         sigs = ctx.shared.get("signatures") or {}
         do_pe = bool(ctx.policy.get("pe_inspection", True))
-        candidates = found_files[:80]
+        candidates = found_files[:limit]
         # Batch-verify Authenticode for staged files not already verified by SignatureCollector
         need_sig = [str(p) for p in candidates if str(p).lower() not in sigs]
         extra_sigs: Dict[str, dict] = {}

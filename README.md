@@ -83,7 +83,9 @@ python -m devils_eye scan
 # Continuous monitoring (real-time mode):
 python -m devils_eye monitor --interval 10
 
-# Post-session forensic review of previously collected artifacts:
+# Full A-to-Z forensic audit (since PC Day-1 install, ShimCache, Recycle Bin,
+# Prefetch, BAM, UserAssist, Browser downloads, USB, Event Logs, KeyAuth/PE):
+python -m devils_eye forensic
 python -m devils_eye scan --forensic
 
 # Launch the dashboard (runs a scan first, then serves the UI):

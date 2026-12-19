@@ -15,7 +15,8 @@
     <a data-panel="processes">🧩 Process Scanner</a>
     <a data-panel="modules">🧬 Module Scanner</a>
     <a data-panel="memory">🧠 Memory Integrity</a>
-    <a data-panel="files">📁 File Integrity</a>
+    <a data-panel="files">📁 3rd-Party &amp; Files</a>
+    <a data-panel="forensic">🕵️ Full Forensic (A–Z)</a>
     <a data-panel="drivers">🛞 Driver Scanner</a>
     <a data-panel="persistence">🪝 Persistence Scanner</a>
     <a data-panel="telemetry">📡 Telemetry Status</a>
@@ -35,6 +36,7 @@
     <div id="header-meta">run a scan to begin</div>
     <div class="spacer"></div>
     <button id="btn-scan" class="btn primary">▶ Run scan</button>
+    <button id="btn-forensic" class="btn">🕵️ Full Forensic</button>
     <button id="btn-monitor" class="btn">＋ Monitor pass</button>
   </header>
 
@@ -78,6 +80,24 @@
     <table id="tbl-sigs"><thead><tr><th>Path</th><th>Status</th><th>Publisher</th><th>Chain valid</th></tr></thead><tbody></tbody></table>
   </section>
 
+  <section id="panel-forensic" class="panel">
+    <p class="hint">Full A-to-Z Windows forensic timeline from PC Day-1 install through present (100% live host artifacts, zero mockup data).</p>
+    <h2>PC Day-1 Baseline &amp; Identity</h2>
+    <pre id="forensic-baseline">Run a Full Forensic scan to capture OS InstallDate, MachineGuid, BIOS &amp; user profiles.</pre>
+    <h2>A-to-Z Chronological Forensic Timeline</h2>
+    <input id="tl-filter" placeholder="Filter timeline (e.g. keyauth, panel, deleted, Downloads, USB)">
+    <table id="tbl-timeline"><thead><tr><th>Timestamp (UTC)</th><th>Category</th><th>Source</th><th>Detail</th></tr></thead><tbody></tbody></table>
+    <h2>Deleted Files, Recycle Bin &amp; Tamper Events</h2>
+    <table id="tbl-deleted"><thead><tr><th>Timestamp</th><th>Source</th><th>Item</th><th>Detail</th></tr></thead><tbody></tbody></table>
+    <h2>Browser Downloads, RunMRU, Recent &amp; PowerShell History</h2>
+    <table id="tbl-downloads"><thead><tr><th>Timestamp</th><th>Source</th><th>Item</th><th>URL / Command / Path</th><th>On disk</th></tr></thead><tbody></tbody></table>
+    <h2>Installed Software History</h2>
+    <table id="tbl-software"><thead><tr><th>Install Date</th><th>Program</th><th>Version</th><th>Publisher</th><th>Location</th></tr></thead><tbody></tbody></table>
+    <h2>USB Devices &amp; Non-OS Firewall Rules</h2>
+    <table id="tbl-usb"><thead><tr><th>Last Seen</th><th>Device</th><th>Serial</th></tr></thead><tbody></tbody></table>
+    <table id="tbl-fw"><thead><tr><th>Action</th><th>Dir</th><th>Rule Name</th><th>Application</th><th>On disk</th></tr></thead><tbody></tbody></table>
+  </section>
+
   <section id="panel-drivers" class="panel">
     <p class="hint">Kernel driver inventory + signature failures (highest category weight).</p>
     <table id="tbl-drivers"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
@@ -105,7 +125,7 @@
 
   <section id="panel-evidence" class="panel">
     <p class="hint">Raw evidence behind every detection. Filter by subject path:</p>
-    <input id="ev-filter" placeholder="e.g. C:\Users\Public\Temp\updhelper.exe">
+    <input id="ev-filter" placeholder="Filter by binary path, SHA-256, or keyword (e.g. panel.exe, keyauth)">
     <table id="tbl-evidence"><thead><tr><th>ID</th><th>Kind</th><th>Source</th><th>Subject</th><th>Payload</th></tr></thead><tbody></tbody></table>
   </section>
 

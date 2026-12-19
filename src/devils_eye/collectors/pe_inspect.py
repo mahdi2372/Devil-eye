@@ -84,6 +84,14 @@ CHEAT_STRING_PATTERNS = [
     ("imgui", re.compile(rb"imgui\.ini|dear imgui", re.I)),
 ]
 
+AUTH_SDK_PATTERNS = [
+    ("keyauth_domain", re.compile(rb"keyauth\.(win|cc|uk|com|org|net)", re.I)),
+    ("keyauth_api", re.compile(rb"KeyAuthApp|KeyAuth\.Win|KeyAuth\.api|KeyAuth::api|keyauth_wrapper|api/1\.[0-9]/.*keyauth", re.I)),
+    ("keyauth_symbol", re.compile(rb"\bKeyAuth\b", re.I)),
+    ("authgg", re.compile(rb"\bauth\.gg\b|api\.auth\.gg|\bAuthGG\b", re.I)),
+    ("cheat_auth_sdk", re.compile(rb"\b(sentinelauth|skidauth|cryptauth|hyperauth|lockauth)\b", re.I)),
+]
+
 KNOWN_MASQUERADE_ORIGINALS = {
     "svchost.exe", "lsass.exe", "csrss.exe", "services.exe", "winlogon.exe",
     "explorer.exe", "rundll32.exe", "cmd.exe", "conhost.exe", "taskhostw.exe",
@@ -146,13 +154,14 @@ def _extract_version_strings(blob: bytes) -> Dict[str, str]:
     return out
 
 
-def inspect_pe(path: str, max_bytes: int = 8 * 1024 * 1024, scan_strings: bool = True) -> Dict[str, Any]:
-    """Parse PE headers, sections, entropy, imports, packers, and cheat keywords."""
+def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool = True) -> Dict[str, Any]:
+    """Parse PE headers, sections, entropy, imports, packers, auth SDKs, and cheat keywords."""
     info: Dict[str, Any] = {
         "is_pe": False,
         "is_dll": False,
         "is_dotnet": False,
         "arch": "",
+        "compile_ts": 0,
         "packers": [],
         "max_entropy": 0.0,
         "high_entropy_sections": [],
@@ -161,6 +170,7 @@ def inspect_pe(path: str, max_bytes: int = 8 * 1024 * 1024, scan_strings: bool =
         "injection_apis": [],
         "input_hook_apis": [],
         "cheat_keywords": [],
+        "auth_sdk_hits": [],
         "version_info": {},
         "masquerade_original": "",
         "size": 0,
@@ -177,10 +187,11 @@ def inspect_pe(path: str, max_bytes: int = 8 * 1024 * 1024, scan_strings: bool =
             blob = fh.read(max_bytes)
             tail = b""
             if st_size > max_bytes:
-                fh.seek(max(0, st_size - 65536))
-                tail = fh.read(65536)
+                tail_len = min(2 * 1024 * 1024, st_size - max_bytes)
+                fh.seek(max(0, st_size - tail_len))
+                tail = fh.read(tail_len)
             else:
-                tail = blob[-65536:]
+                tail = blob[-min(len(blob), 2 * 1024 * 1024):]
     except OSError:
         return info
 
@@ -191,9 +202,10 @@ def inspect_pe(path: str, max_bytes: int = 8 * 1024 * 1024, scan_strings: bool =
         return info
 
     info["is_pe"] = True
-    machine, num_sections, _ts, _sym, _nsym, opt_size, chars = struct.unpack_from(
+    machine, num_sections, compile_ts, _sym, _nsym, opt_size, chars = struct.unpack_from(
         "<HHIIIHH", blob, pe_off + 4
     )
+    info["compile_ts"] = int(compile_ts)
     info["is_dll"] = bool(chars & 0x2000)
     info["arch"] = {0x14C: "x86", 0x8664: "x64", 0xAA64: "arm64"}.get(machine, hex(machine))
 
@@ -301,15 +313,23 @@ def inspect_pe(path: str, max_bytes: int = 8 * 1024 * 1024, scan_strings: bool =
     if orig and actual and orig != actual and orig in KNOWN_MASQUERADE_ORIGINALS:
         info["masquerade_original"] = ver.get("OriginalFilename", "")
 
-    # Keyword scan (only when requested for unsigned/suspicious binaries)
+    # Keyword & Auth-SDK scan (only when requested for unsigned/suspicious binaries)
     if scan_strings:
-        sample = blob[:min(len(blob), 6 * 1024 * 1024)]
-        # Decode UTF-16LE spans cleanly into ASCII-equivalent search buffer too
+        sample = blob
         utf16_ascii = sample.replace(b"\x00", b"")
+        tail_utf16 = tail.replace(b"\x00", b"") if tail else b""
         hits: List[str] = []
         for label, pat in CHEAT_STRING_PATTERNS:
-            if pat.search(sample) or pat.search(utf16_ascii):
+            if pat.search(sample) or pat.search(utf16_ascii) or (tail and (pat.search(tail) or pat.search(tail_utf16))):
                 hits.append(label)
         info["cheat_keywords"] = hits
+
+        auth_hits: List[str] = []
+        for label, pat in AUTH_SDK_PATTERNS:
+            if pat.search(sample) or pat.search(utf16_ascii) or (tail and (pat.search(tail) or pat.search(tail_utf16))):
+                auth_hits.append(label)
+        if os.path.basename(path).lower().startswith("keyauth") and "keyauth_dll" not in auth_hits:
+            auth_hits.append("keyauth_dll")
+        info["auth_sdk_hits"] = auth_hits
 
     return info

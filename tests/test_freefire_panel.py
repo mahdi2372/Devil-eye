@@ -20,7 +20,14 @@ from devils_eye.collectors import registry  # noqa: E402
 from devils_eye.collectors.artifacts import ArtifactCollector  # noqa: E402
 from devils_eye.collectors.base import Collector, PipelineContext  # noqa: E402
 from devils_eye.collectors.eventlog import EventLogCollector  # noqa: E402
-from devils_eye.collectors.helpers import expand_windows_path, powershell_json  # noqa: E402
+from devils_eye.collectors.forensic_parsers import (  # noqa: E402
+    filetime_to_unix,
+    parse_lnk_target,
+    parse_recycle_bin_i,
+    parse_shimcache,
+    webkit_to_unix,
+)
+from devils_eye.collectors.helpers import expand_windows_path, is_self_process, powershell_json  # noqa: E402
 from devils_eye.collectors.pe_inspect import inspect_pe  # noqa: E402
 from devils_eye.core.config import Policy  # noqa: E402
 from devils_eye.core.models import (  # noqa: E402
@@ -212,6 +219,59 @@ class StaticPEAndRegressionTests(unittest.TestCase):
             r"C:\Windows\System32\drivers\tcpip.sys",
         )
 
+    def test_keyauth_detection_in_exe_and_dll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ka_exe = Path(tmp) / "VIPPanel.exe"
+            _build_minimal_pe(
+                ka_exe,
+                extra_strings="https://keyauth.win/api/1.2/ KeyAuthApp".encode("utf-16le"),
+            )
+            pe_exe = inspect_pe(str(ka_exe), scan_strings=True)
+            self.assertIn("keyauth_domain", pe_exe["auth_sdk_hits"])
+            self.assertIn("keyauth_api", pe_exe["auth_sdk_hits"])
+
+            ka_dll = Path(tmp) / "KeyAuth.dll"
+            _build_minimal_pe(ka_dll, extra_strings=b"auth.gg client")
+            pe_dll = inspect_pe(str(ka_dll), scan_strings=True)
+            self.assertIn("keyauth_dll", pe_dll["auth_sdk_hits"])
+            self.assertIn("authgg", pe_dll["auth_sdk_hits"])
+
+    def test_self_process_guard(self):
+        self.assertTrue(is_self_process(os.getpid(), ""))
+        self.assertFalse(is_self_process(999999, r"C:\Users\Player\Downloads\Panel.exe"))
+
+    def test_forensic_binary_parsers_shimcache_recycle_lnk(self):
+        # 1) ShimCache 10ts entry
+        p_bytes = r"C:\Users\Player\Downloads\FFLoader.exe".encode("utf-16le")
+        ft = 133500000000000000
+        entry_body = struct.pack("<H", len(p_bytes)) + p_bytes + struct.pack("<QI", ft, 0)
+        blob = b"\x00" * 48 + b"10ts" + struct.pack("<II", 0, len(entry_body)) + entry_body
+        shim = parse_shimcache(blob)
+        self.assertEqual(len(shim), 1)
+        self.assertTrue(shim[0]["path"].endswith("FFLoader.exe"))
+        self.assertIsNotNone(shim[0]["last_modified_ts"])
+
+        # 2) Recycle Bin $I v2
+        orig = r"C:\Users\Player\Desktop\KeyAuthPanel.exe".encode("utf-16le")
+        i_blob = struct.pack("<QqQI", 2, 409600, ft, len(orig) // 2) + orig
+        rec = parse_recycle_bin_i(i_blob)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["executable"], "KeyAuthPanel.exe")
+        self.assertEqual(rec["size"], 409600)
+        self.assertTrue(rec["deleted_iso"])
+
+        # 3) Minimal LNK with LinkInfo local path
+        hdr = bytearray(76)
+        struct.pack_into("<I", hdr, 0, 0x4C)
+        struct.pack_into("<I", hdr, 20, 0x02)  # HasLinkInfo
+        target_b = b"C:\\Temp\\xiter.exe\x00"
+        li = bytearray(28 + len(target_b))
+        struct.pack_into("<IIIIIII", li, 0, len(li), 28, 1, 0, 28, 0, 0)
+        li[28:] = target_b
+        self.assertEqual(parse_lnk_target(bytes(hdr) + bytes(li)), r"C:\Temp\xiter.exe")
+        self.assertIsNotNone(filetime_to_unix(ft))
+        self.assertIsNotNone(webkit_to_unix(13350000000000000))
+
 
 class FreeFirePanelCollector(Collector):
     """Simulated Windows host running BlueStacks (Free Fire) + Panel EXE/DLL."""
@@ -237,8 +297,15 @@ class FreeFirePanelCollector(Collector):
         portable_path = r"D:\Tools\notes.exe"
 
         r.evidences.append(Evidence(
-            kind="system", source="Fixture", collector=self.name,
-            data={"hostname": "FF-PC-01", "os": "Windows 11 Pro", "user": "Player", "elevated": True},
+            kind="system", source="OS_Baseline", collector=self.name,
+            data={
+                "hostname": "FF-PC-01", "os": "Windows 11 Pro", "user": "Player", "elevated": True,
+                "product_name": "Windows 11 Pro", "display_version": "23H2", "build": "22631",
+                "machine_guid": "1111-2222", "bios": "AMI (F10)",
+                "install_ts": now - 90 * 86400, "install_iso": "2026-09-20 08:00:00 UTC",
+                "days_since_install": 90.0, "last_boot_iso": "2026-12-19 10:00:00 UTC",
+                "user_profiles": [{"user": "Player", "path": r"C:\Users\Player", "created_ts": now - 90 * 86400, "created_iso": "2026-09-20 08:05:00 UTC"}],
+            },
         ))
         r.evidences.append(Evidence(
             kind="process", source="Win32_Process", collector=self.name, pid=4000,
@@ -301,9 +368,41 @@ class FreeFirePanelCollector(Collector):
                     "injection_apis": ["CreateRemoteThread"],
                     "input_hook_apis": ["GetAsyncKeyState"],
                     "cheat_keywords": ["hd-player", "aimbot", "headshot", "libil2cpp"],
+                    "auth_sdk_hits": ["keyauth_domain", "keyauth_api"],
                     "masquerade_original": "",
                 },
             },
+        ))
+        r.evidences.append(Evidence(
+            kind="network", source="Get-DnsClientCache", collector=self.name,
+            data={"dns_entry": "keyauth.win", "dns_data": "104.21.10.10"},
+        ))
+        r.evidences.append(Evidence(
+            kind="event", source="Security", collector=self.name,
+            data={"channel": "Security", "event_id": 1102, "time_created": "2026-12-19T12:00:00Z",
+                  "message": "The audit log was cleared.", "fields": {}},
+        ))
+        r.evidences.append(Evidence(
+            kind="artifact", source="BrowserDownload:Chrome", collector=self.name,
+            process_path=r"C:\Users\Player\Downloads\KeyAuthPanel.zip",
+            data={"artifact": "browser_download", "browser": "Chrome",
+                  "path": r"C:\Users\Player\Downloads\KeyAuthPanel.zip",
+                  "executable": "KeyAuthPanel.zip", "url": "https://example.invalid/KeyAuthPanel.zip",
+                  "size": 102400, "ts": now - 1800, "ts_iso": "2026-12-19 16:00:00 UTC",
+                  "exists_on_disk": False},
+        ))
+        r.evidences.append(Evidence(
+            kind="artifact", source="RecycleBin", collector=self.name,
+            process_path=r"C:\Users\Player\Downloads\KeyAuthPanel.zip",
+            data={"artifact": "recycle_bin", "path": r"C:\Users\Player\Downloads\KeyAuthPanel.zip",
+                  "executable": "KeyAuthPanel.zip", "size": 102400,
+                  "deleted_ts": now - 600, "deleted_iso": "2026-12-19 16:20:00 UTC",
+                  "exists_on_disk": False},
+        ))
+        r.evidences.append(Evidence(
+            kind="artifact", source="USBSTOR", collector=self.name,
+            data={"artifact": "usb_device", "device": "SanDisk Ultra USB", "serial": "ABC123",
+                  "last_seen_ts": now - 3600, "last_seen_iso": "2026-12-19 15:30:00 UTC"},
         ))
         r.evidences.append(Evidence(
             kind="overlay", source="user32:EnumWindows", collector=self.name, pid=5100,
@@ -354,20 +453,26 @@ class FreeFirePipelineTests(unittest.TestCase):
         orch_mod.all_collectors = registry.all_collectors
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             orch = Orchestrator(policy=Policy.load(), workspace=Path(tmp))
-            session = orch.run(mode="scan")
+            session = orch.run(mode="forensic")
             rows = orch.store.query(
                 "SELECT DISTINCT rule_id FROM indicators WHERE scan_id=? AND suppressed=0",
                 (session.scan_id,),
             )
             fired = {r["rule_id"] for r in rows}
             for expected in ("DE-PROC-003", "DE-MOD-004", "DE-PE-001", "DE-PE-002",
+                             "DE-AUTH-001", "DE-TEL-004",
                              "DE-FF-001", "DE-FF-002", "DE-DEF-001", "DE-FILE-002"):
                 self.assertIn(expected, fired, f"{expected} should have fired")
             self.assertIn(session.verdict.level, ("HIGH RISK", "CRITICAL"))
-            # Check report JSON includes 3rd-party & forensic inventories
+            # Check report JSON includes A-to-Z forensic timeline starting Day-1
             rep = json.loads(Path(session.report_paths[0]).read_text(encoding="utf-8"))
             self.assertTrue(rep["third_party_binaries"])
             self.assertTrue(rep["forensic_traces"])
+            self.assertTrue(rep["forensic_timeline"])
+            self.assertEqual(rep["forensic_timeline"][0]["category"], "Day-1 Baseline")
+            self.assertTrue(rep["forensic_deleted"])
+            self.assertTrue(rep["forensic_downloads"])
+            self.assertTrue(rep["usb_devices"])
             # Regression check: EvidenceStore query matches SHA-256 and path LIKE (UI drill-down)
             like = "%megaffpanel%"
             ev_rows = orch.store.query(

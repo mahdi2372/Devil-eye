@@ -54,6 +54,7 @@ class HostSnapshot:
     signatures: Dict[str, Evidence] = field(default_factory=dict)   # path.lower()
     pe_files: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # path.lower()
     overlays: List[Evidence] = field(default_factory=list)
+    dns_cache: List[Evidence] = field(default_factory=list)
     events: List[Evidence] = field(default_factory=list)
     artifacts: List[Evidence] = field(default_factory=list)
     defender: List[Evidence] = field(default_factory=list)
@@ -88,9 +89,12 @@ class Normalizer:
                 if proc:
                     proc.threads.append(ev)
             elif kind == "network":
-                proc = snap.processes.get(ev.pid or -1)
-                if proc:
-                    proc.network.append(ev)
+                if "dns_entry" in ev.data:
+                    snap.dns_cache.append(ev)
+                else:
+                    proc = snap.processes.get(ev.pid or -1)
+                    if proc:
+                        proc.network.append(ev)
             elif kind == "overlay":
                 snap.overlays.append(ev)
                 proc = snap.processes.get(ev.pid or -1)

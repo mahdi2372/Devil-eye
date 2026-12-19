@@ -12,6 +12,7 @@ import os
 import re
 from typing import Dict, List
 
+from ..collectors.helpers import is_self_meipass, is_self_process
 from ..collectors.pe_inspect import PROXY_DLL_NAMES
 from ..core.config import Policy
 from ..core.models import Evidence, Indicator
@@ -37,9 +38,10 @@ KNOWN_SYSTEM_MODULES = {
 }
 SUSPICIOUS_TOOL_NAME_RE = re.compile(
     r"(panel|aimbot|headshot|xiter|ffh4x|injector|chams|wallhack|"
-    r"bypass|spoofer|magic[-_ ]?bullet|antiban|anti[-_ ]?ban|regedit[-_ ]?vip)",
+    r"bypass|spoofer|magic[-_ ]?bullet|antiban|anti[-_ ]?ban|regedit[-_ ]?vip|keyauth)",
     re.I,
 )
+KEYAUTH_DOMAIN_RE = re.compile(r"(keyauth\.(win|cc|uk|com|org|net)|auth\.gg)", re.I)
 ADB_SUSPICIOUS_CMD_RE = re.compile(
     r"(connect\s+127\.0\.0\.1|push\s+.*\.(so|apk|cfg|ini|lua)|libil2cpp|/data/local/tmp|chmod\s+777)",
     re.I,
@@ -119,6 +121,8 @@ def _sig_status(snap: HostSnapshot, path: str) -> tuple[bool | None, str, str]:
 def unsigned_executable(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     for view in snap.processes.values():
+        if is_self_process(view.pid, view.path):
+            continue
         if view.signed is not False:
             continue
         if policy.in_trusted_directory(view.path) or not view.path:
@@ -143,6 +147,8 @@ def unsigned_executable(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 def executable_in_writable_shared(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     for view in snap.processes.values():
+        if is_self_process(view.pid, view.path):
+            continue
         if view.path and _in_writable_shared(view.path):
             ev_ids = view.evidence_ids + _sig_evidence_ids(snap, view.path)
             out.append(_mk(
@@ -164,6 +170,8 @@ def executable_in_writable_shared(snap: HostSnapshot, policy: Policy) -> List[In
 def third_party_user_executable(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     for view in snap.processes.values():
+        if is_self_process(view.pid, view.path):
+            continue
         if view.signed is not False or not view.path:
             continue
         low = view.path.lower()
@@ -489,7 +497,7 @@ def _evidence_for_path(snap: HostSnapshot, path: str) -> tuple[ProcessView | str
 def packed_unsigned_pe(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     for path, pe in snap.pe_files.items():
-        if not pe.get("is_pe"):
+        if not pe.get("is_pe") or is_self_meipass(path) or is_self_process(path=path):
             continue
         packers = pe.get("packers") or []
         high_ent = pe.get("high_entropy_sections") or []
@@ -523,7 +531,7 @@ def packed_unsigned_pe(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 def suspicious_pe_capabilities(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     for path, pe in snap.pe_files.items():
-        if not pe.get("is_pe"):
+        if not pe.get("is_pe") or is_self_meipass(path) or is_self_process(path=path):
             continue
         target, ev_ids, signed, pub, sha = _evidence_for_path(snap, path)
         if signed is True or not ev_ids:
@@ -558,6 +566,73 @@ def suspicious_pe_capabilities(snap: HostSnapshot, policy: Policy) -> List[Indic
         )
         ind.severity = sev
         out.append(ind)
+    return out
+
+
+@rule(
+    "DE-AUTH-001", "KeyAuth or cheat licensing/auth SDK detected",
+    "file_integrity", 8.0, 0.9,
+    what="An EXE, DLL, or DNS lookup references KeyAuth (keyauth.win/.cc/.uk), Auth.gg, or similar panel authentication SDKs.",
+    where="Static PE/UTF-16 string inspection, loaded/staged DLLs, and DNS client cache / Sysmon EID 22.",
+    evidence="PE inspection evidence, DLL inventory, or DNS telemetry.",
+    risk="High: Free Fire panels and paid cheat loaders rely heavily on KeyAuth / Auth.gg license verification.",
+)
+def keyauth_or_auth_sdk(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    # 1) Static PE / binary hits (both EXE & DLL)
+    for path, pe in snap.pe_files.items():
+        if not pe.get("is_pe") or is_self_meipass(path) or is_self_process(path=path):
+            continue
+        hits = pe.get("auth_sdk_hits") or []
+        if not hits:
+            continue
+        target, ev_ids, signed, pub, sha = _evidence_for_path(snap, path)
+        if signed is True or not ev_ids:
+            continue
+        seen.add(path.lower())
+        out.append(_mk(
+            f"KeyAuth / panel auth SDK detected in {os.path.basename(path)}",
+            f"'{path}' matched auth SDK indicators ({', '.join(hits)}).",
+            target, ev_ids, location=path,
+            confidence=0.92 if any("domain" in h or "api" in h or "dll" in h for h in hits) else 0.8,
+            include_publisher=isinstance(target, ProcessView), sha256=sha, publisher=pub,
+        ))
+    # 2) Loaded DLLs explicitly named keyauth*.dll
+    for view in snap.processes.values():
+        for mod in view.modules:
+            mpath = mod.data.get("module_path") or ""
+            mname = (mod.data.get("name") or os.path.basename(mpath)).lower()
+            if mname.startswith("keyauth") and mpath.lower() not in seen and mod.data.get("signed") is not True:
+                seen.add(mpath.lower())
+                out.append(_mk(
+                    f"KeyAuth DLL loaded: {mname}",
+                    f"'{mpath}' loaded into '{view.path}' (pid {view.pid}).",
+                    view, [mod.id] + _sig_evidence_ids(snap, mpath),
+                    location=mpath, confidence=0.92,
+                    publisher=mod.data.get("publisher") or "",
+                ))
+    # 3) DNS Cache & Sysmon EID 22 lookups to KeyAuth / Auth.gg
+    for dns in snap.dns_cache:
+        entry = str(dns.data.get("dns_entry") or "")
+        if KEYAUTH_DOMAIN_RE.search(entry):
+            out.append(_mk(
+                f"DNS cache contains cheat-auth domain: {entry}",
+                f"Local DNS cache resolved '{entry}' → {dns.data.get('dns_data') or ''}.",
+                entry, [dns.id], location=entry, confidence=0.85,
+            ))
+    for ev in snap.events:
+        if ev.data.get("event_id") == 22 and "Sysmon" in ev.source:
+            fields = ev.data.get("fields") or {}
+            qname = str(fields.get("QueryName") or "")
+            if KEYAUTH_DOMAIN_RE.search(qname):
+                img = fields.get("Image") or qname
+                view = snap.find_process_by_path(img)
+                out.append(_mk(
+                    f"Process queried cheat-auth domain: {qname}",
+                    f"'{img}' queried DNS for '{qname}' (results: {fields.get('QueryResults') or ''}).",
+                    view or img, [ev.id], location=qname, confidence=0.9,
+                ))
     return out
 
 
@@ -981,6 +1056,40 @@ def defender_suspicious_exclusion(snap: HostSnapshot, policy: Policy) -> List[In
     return out
 
 
+@rule(
+    "DE-TEL-004", "Audit log cleared or Defender real-time protection disabled",
+    "telemetry", 8.5, 0.9,
+    what="Windows Security/System audit logs were cleared (EID 1102/104) or Defender Real-Time Protection was disabled (EID 5001).",
+    where="Security, System, and Microsoft-Windows-Windows Defender/Operational EVTX channels.",
+    evidence="Windows Event Log anti-forensic / security-tamper event record.",
+    risk="Very high: clearing event logs or turning off Defender is a strong indicator of PC-check evasion or loader prep.",
+)
+def telemetry_tamper_events(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.events:
+        ch = (ev.data.get("channel") or "").lower()
+        eid = ev.data.get("event_id")
+        if ch == "security" and eid in (1102, 4719):
+            out.append(_mk(
+                f"Security audit log tamper (Event ID {eid})",
+                ev.data.get("message") or f"Security log event {eid} at {ev.data.get('time_created') or ''}.",
+                "SecurityEventLog", [ev.id], location=f"Security#{eid}", confidence=0.92,
+            ))
+        elif ch == "system" and eid == 104:
+            out.append(_mk(
+                "Windows event log cleared (System Event ID 104)",
+                ev.data.get("message") or f"System log cleared at {ev.data.get('time_created') or ''}.",
+                "SystemEventLog", [ev.id], location="System#104", confidence=0.92,
+            ))
+        elif "windows defender" in ch and eid == 5001:
+            out.append(_mk(
+                "Microsoft Defender Real-Time Protection disabled (Event ID 5001)",
+                ev.data.get("message") or f"Defender real-time protection turned off at {ev.data.get('time_created') or ''}.",
+                "WinDefend", [ev.id], location="Defender#5001", confidence=0.9,
+            ))
+    return out
+
+
 # ==========================================================================
 # Offline / forensic artifact corroboration
 # ==========================================================================
@@ -1022,34 +1131,44 @@ def prefetch_execution(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 @rule(
     "DE-FILE-002", "Forensic trace of deleted or suspicious 3rd-party tool",
     "file_integrity", 6.5, 0.8,
-    what="Prefetch, BAM, or UserAssist shows execution of a binary from a staging/user directory that was later deleted, or matches cheat/panel naming.",
-    where="Prefetch / BAM / UserAssist forensic artifacts.",
-    evidence="Artifact execution record (path, run count, on-disk presence).",
-    risk="High: catches Free Fire panel EXEs executed and deleted right before inspection.",
+    what="Prefetch, BAM, ShimCache, MUICache, UserAssist, Recycle Bin, or Browser Downloads shows execution/deletion of a staging/user binary or cheat/panel/KeyAuth tool.",
+    where="Prefetch / BAM / ShimCache / MUICache / UserAssist / Recycle Bin / Browser Downloads / Explorer MRU.",
+    evidence="Forensic artifact record (path, timestamp, on-disk presence).",
+    risk="High: catches Free Fire panel EXEs/DLLs executed, downloaded, or deleted before inspection.",
 )
 def forensic_deleted_or_cheat_trace(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     seen = set()
+    exec_artifacts = {
+        "prefetch", "bam", "userassist", "shimcache", "muicache",
+        "recycle_bin", "browser_download", "recent_lnk", "comdlg_mru", "run_mru",
+    }
     for art in snap.artifacts:
         akind = art.data.get("artifact") or ""
-        if akind not in ("prefetch", "bam", "userassist"):
+        if akind not in exec_artifacts:
             continue
-        apath = art.data.get("path") or ""
+        apath = art.data.get("path") or art.data.get("command") or ""
         exe = art.data.get("executable") or os.path.basename(apath)
         exists = art.data.get("exists_on_disk")
-        key = (apath or exe).lower()
-        if not key or key in seen:
+        key = f"{akind}:{(apath or exe).lower()}"
+        if not (apath or exe) or key in seen:
             continue
         name_hit = bool(SUSPICIOUS_TOOL_NAME_RE.search(apath or exe))
-        deleted_staged = (exists is False) and (_in_writable_shared(apath) or _in_user_drop_dir(apath))
+        low_path = apath.lower()
+        is_exec_ext = low_path.endswith((".exe", ".dll", ".sys", ".bat", ".ps1", ".zip", ".rar", ".7z"))
+        deleted_staged = (
+            (exists is False)
+            and (_in_writable_shared(apath) or _in_user_drop_dir(apath) or akind == "recycle_bin")
+            and (is_exec_ext or akind in ("bam", "userassist", "shimcache", "muicache"))
+        )
         if not name_hit and not deleted_staged:
             continue
         seen.add(key)
-        reason = "suspicious panel/cheat tool name" if name_hit else "executed from user/staging dir and deleted"
+        reason = "suspicious panel/cheat/KeyAuth tool name" if name_hit else "deleted executable/archive trace"
         out.append(_mk(
-            f"Forensic execution trace ({akind}): {exe}",
+            f"Forensic trace ({akind}): {exe}",
             f"'{apath or exe}' recorded in {akind} ({reason}, exists_on_disk={exists}).",
             apath or exe, [art.id], location=apath or exe,
-            confidence=0.85 if (name_hit and deleted_staged) else 0.8,
+            confidence=0.88 if (name_hit and deleted_staged) else 0.8,
         ))
     return out

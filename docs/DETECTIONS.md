@@ -62,6 +62,17 @@ coverage-scaled picture.
 
 ## Category: `file_integrity`
 
+### DE-AUTH-001 — KeyAuth or cheat licensing/auth SDK detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | An EXE, DLL, or DNS lookup references KeyAuth (keyauth.win/.cc/.uk), Auth.gg, or similar panel authentication SDKs. |
+| **Where** | Static PE/UTF-16 string inspection, loaded/staged DLLs, and DNS client cache / Sysmon EID 22. |
+| **Evidence** | PE inspection evidence, DLL inventory, or DNS telemetry. |
+| **Base confidence** | 0.9 |
+| **Severity** | 8.0 / 10 |
+| **Risk contribution** | High: Free Fire panels and paid cheat loaders rely heavily on KeyAuth / Auth.gg license verification. |
+
 ### DE-FILE-001 — Prefetch proves execution of a staged binary
 
 | Aspect | Detail |
@@ -77,12 +88,12 @@ coverage-scaled picture.
 
 | Aspect | Detail |
 |---|---|
-| **What** | Prefetch, BAM, or UserAssist shows execution of a binary from a staging/user directory that was later deleted, or matches cheat/panel naming. |
-| **Where** | Prefetch / BAM / UserAssist forensic artifacts. |
-| **Evidence** | Artifact execution record (path, run count, on-disk presence). |
+| **What** | Prefetch, BAM, ShimCache, MUICache, UserAssist, Recycle Bin, or Browser Downloads shows execution/deletion of a staging/user binary or cheat/panel/KeyAuth tool. |
+| **Where** | Prefetch / BAM / ShimCache / MUICache / UserAssist / Recycle Bin / Browser Downloads / Explorer MRU. |
+| **Evidence** | Forensic artifact record (path, timestamp, on-disk presence). |
 | **Base confidence** | 0.8 |
 | **Severity** | 6.5 / 10 |
-| **Risk contribution** | High: catches Free Fire panel EXEs executed and deleted right before inspection. |
+| **Risk contribution** | High: catches Free Fire panel EXEs/DLLs executed, downloaded, or deleted before inspection. |
 
 ### DE-PE-001 — Packed, high-entropy, or PyInstaller-bundled unsigned binary
 
@@ -354,6 +365,17 @@ coverage-scaled picture.
 | **Base confidence** | 0.8 |
 | **Severity** | 8.0 / 10 |
 | **Risk contribution** | High: independent security product corroborates our findings. |
+
+### DE-TEL-004 — Audit log cleared or Defender real-time protection disabled
+
+| Aspect | Detail |
+|---|---|
+| **What** | Windows Security/System audit logs were cleared (EID 1102/104) or Defender Real-Time Protection was disabled (EID 5001). |
+| **Where** | Security, System, and Microsoft-Windows-Windows Defender/Operational EVTX channels. |
+| **Evidence** | Windows Event Log anti-forensic / security-tamper event record. |
+| **Base confidence** | 0.9 |
+| **Severity** | 8.5 / 10 |
+| **Risk contribution** | Very high: clearing event logs or turning off Defender is a strong indicator of PC-check evasion or loader prep. |
 
 ## Category: `wmi`
 

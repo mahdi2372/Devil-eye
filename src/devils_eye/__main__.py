@@ -32,7 +32,7 @@ def cmd_scan(args) -> int:
     from .pipeline.orchestrator import Orchestrator
 
     orch = Orchestrator(policy=_load_policy(args), etw=args.etw)
-    mode = "forensic" if args.forensic else "scan"
+    mode = "forensic" if getattr(args, "forensic", False) else "scan"
     session = orch.run(mode=mode)
     v = session.verdict
     print(f"\n{'=' * 62}\n{APP_NAME} v{__version__} — scan {session.scan_id} ({mode})")
@@ -153,6 +153,10 @@ def main(argv=None) -> int:
     p_scan.add_argument("--forensic", action="store_true", help="post-session forensic mode")
     p_scan.add_argument("--json-out", type=str, default=None)
     p_scan.set_defaults(func=cmd_scan)
+
+    p_for = sub.add_parser("forensic", parents=[common], help="full A-to-Z forensic scan (since Day-1 install)")
+    p_for.add_argument("--json-out", type=str, default=None)
+    p_for.set_defaults(func=lambda a: (setattr(a, "forensic", True) or cmd_scan(a)))
 
     p_mon = sub.add_parser("monitor", parents=[common], help="real-time monitoring loop")
     p_mon.add_argument("--interval", type=float, default=10.0)

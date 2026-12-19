@@ -16,7 +16,7 @@ from typing import List
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import expand_windows_path, powershell_json
+from .helpers import expand_windows_path, is_self_process, powershell_json
 
 # Kernel-provided modules that legitimately load from System32 — used by the
 # masquerade rule; keep this list short and conservative.
@@ -92,12 +92,16 @@ class ModuleCollector(Collector):
         targets, seen = [], set()
         # 1) protected processes (Free Fire emulators + games) always first
         for p in procs:
+            if is_self_process(p.get("pid"), p.get("path") or ""):
+                continue
             name = (p.get("name") or "").lower()
             if ctx.policy.is_protected_name(name) and p["pid"] not in seen:
                 targets.append(p)
                 seen.add(p["pid"])
         # 2) suspicious staging / user-directory executables
         for p in procs:
+            if is_self_process(p.get("pid"), p.get("path") or ""):
+                continue
             path = (p.get("path") or "").lower()
             if path and any(frag in path for frag in STAGING_PATH_FRAGMENTS) and p["pid"] not in seen:
                 targets.append(p)
@@ -105,6 +109,8 @@ class ModuleCollector(Collector):
         # 3) remaining 3rd-party non-OS executables
         if ctx.policy.get("third_party_deep_scan", True):
             for p in procs:
+                if is_self_process(p.get("pid"), p.get("path") or ""):
+                    continue
                 path = (p.get("path") or "").lower()
                 if not path or p["pid"] in seen:
                     continue

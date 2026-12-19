@@ -40,13 +40,13 @@ DEFAULT_CHANNELS: List[str] = [
 
 # Events interesting for anti-cheat correlation (subset of the catalog).
 EVENT_OF_INTEREST = {
-    "Security": {4688, 4689, 4656, 4663, 4697, 4698, 4699, 4700, 4701, 4702, 4703},
-    "System": {7034, 7035, 7036, 7040, 7045},
+    "Security": {1102, 4624, 4656, 4663, 4688, 4689, 4697, 4698, 4699, 4700, 4701, 4702, 4703, 4719},
+    "System": {104, 1074, 6005, 6006, 6008, 7034, 7035, 7036, 7040, 7045},
     "Microsoft-Windows-PowerShell/Operational": {4103, 4104},
     "Microsoft-Windows-CodeIntegrity/Operational": {3033, 3034, 3076, 3077},
     "Microsoft-Windows-TaskScheduler/Operational": {106, 129, 140, 141, 200, 201},
     "Microsoft-Windows-WMI-Activity/Operational": {5857, 5858, 5859, 5860, 5861},
-    "Microsoft-Windows-Windows Defender/Operational": {1006, 1007, 1008, 1116, 1117, 1118, 1119},
+    "Microsoft-Windows-Windows Defender/Operational": {1006, 1007, 1008, 1116, 1117, 1118, 1119, 5001, 5007},
     "Microsoft-Windows-Sysmon/Operational": set(range(1, 30)) | {255},
 }
 
@@ -66,12 +66,14 @@ class EventLogCollector(Collector):
         r = self._result()
         if not is_windows():
             return r
+        max_events = 1500 if ctx.mode == "forensic" else self.max_per_channel
         for channel in self.channels:
             rows = powershell_json(
-                f"Get-WinEvent -LogName '{channel}' -MaxEvents {self.max_per_channel} "
-                "-ErrorAction Stop | Select-Object Id,TimeCreated,ProviderName,"
-                "LevelDisplayName,Message",
-                timeout=45,
+                f"Get-WinEvent -LogName '{channel}' -MaxEvents {max_events} "
+                "-ErrorAction Stop | Select-Object Id,"
+                "@{n='TimeCreated';e={$_.TimeCreated.ToUniversalTime().ToString('o')}},"
+                "ProviderName,LevelDisplayName,Message",
+                timeout=60 if ctx.mode == "forensic" else 45,
             )
             if rows is None:
                 r.availability.append(
@@ -97,6 +99,7 @@ class EventLogCollector(Collector):
                         data={
                             "channel": channel,
                             "event_id": eid,
+                            "time_created": row.get("TimeCreated") or "",
                             "task": row.get("LevelDisplayName") or "",
                             "provider": row.get("ProviderName") or "",
                             "message": msg,

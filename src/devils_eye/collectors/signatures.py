@@ -15,7 +15,7 @@ from typing import Dict, List
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import expand_windows_path, hash_file, powershell_json, ps_quote
+from .helpers import expand_windows_path, hash_file, is_self_meipass, is_self_process, powershell_json, ps_quote
 from .pe_inspect import inspect_pe
 
 TRUSTED_OS_PREFIXES = (
@@ -83,8 +83,9 @@ class SignatureCollector(Collector):
                     sha = ""
             pe_info: dict = {}
             in_os = low.startswith(TRUSTED_OS_PREFIXES)
-            # Run static PE analysis on unsigned/invalid binaries or non-OS binaries
-            if do_pe and exists and (not chain_valid or not in_os):
+            is_self = is_self_meipass(p) or is_self_process(path=p)
+            # Run static PE analysis on unsigned/invalid binaries or non-OS binaries (skipping self)
+            if do_pe and exists and not is_self and (not chain_valid or not in_os):
                 pe_info = inspect_pe(p, scan_strings=(not chain_valid))
                 pe_cache[low] = pe_info
             ev = Evidence(
@@ -117,12 +118,12 @@ class SignatureCollector(Collector):
         seen: Dict[str, None] = {}
         for proc in ctx.shared.get("processes") or []:
             p = expand_windows_path(proc.get("path") or "")
-            if p:
+            if p and not is_self_process(proc.get("pid"), p):
                 seen.setdefault(p)
         for ev_kind in ("module", "service", "driver"):
             for item in ctx.shared.get(f"{ev_kind}s") or []:
                 p = expand_windows_path(item.get("module_path") or item.get("image_path") or "")
-                if p:
+                if p and not is_self_meipass(p):
                     seen.setdefault(p)
         for ov in ctx.shared.get("overlays") or []:
             p = expand_windows_path(ov.get("process_path") or "")

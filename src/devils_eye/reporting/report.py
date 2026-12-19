@@ -13,9 +13,11 @@ from __future__ import annotations
 import html
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
+from ..collectors.forensic_parsers import format_iso
 from ..core.config import Policy
 from ..core.models import Indicator
 
@@ -68,6 +70,7 @@ class ReportBuilder:
             sig = p.signature_status or ("Valid" if p.signed else "NotSigned")
             tree_lines.append("  " * min(depth, 8) + f"[{p.pid}] {p.name or p.path}  ·  {sig}")
         active = [i for i in indicators if not i.suppressed]
+        sys0 = snapshot.system[0].data if snapshot.system else {}
         return {
             "scan": session.to_dict(),
             "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -78,8 +81,20 @@ class ReportBuilder:
                 "trusted_directories_count": len(self.policy.trusted_directories),
             },
             "system_overview": {
-                "hostname": (snapshot.system[0].data.get("hostname") if snapshot.system else "n/a"),
-                "os": (snapshot.system[0].data.get("os") if snapshot.system else "n/a"),
+                "hostname": sys0.get("hostname") or "unavailable",
+                "os": sys0.get("os") or "unavailable",
+                "product_name": sys0.get("product_name") or "",
+                "display_version": sys0.get("display_version") or "",
+                "build": sys0.get("build") or "",
+                "registered_owner": sys0.get("registered_owner") or "",
+                "user": sys0.get("user") or "",
+                "elevated": sys0.get("elevated"),
+                "machine_guid": sys0.get("machine_guid") or "",
+                "bios": sys0.get("bios") or "",
+                "install_iso": sys0.get("install_iso") or "",
+                "days_since_install": sys0.get("days_since_install"),
+                "last_boot_iso": sys0.get("last_boot_iso") or "",
+                "user_profiles": sys0.get("user_profiles") or [],
                 "process_count": len(processes),
                 "module_count": sum(len(p.modules) for p in processes),
             },
@@ -108,6 +123,12 @@ class ReportBuilder:
             ],
             "third_party_binaries": self._third_party_inventory(snapshot, processes),
             "forensic_traces": self._forensic_traces(snapshot),
+            "forensic_timeline": self._forensic_timeline(session, snapshot, processes),
+            "forensic_deleted": self._forensic_deleted(snapshot),
+            "forensic_downloads": self._forensic_downloads_and_mru(snapshot),
+            "installed_software": self._installed_software(snapshot),
+            "usb_devices": self._usb_devices(snapshot),
+            "firewall_rules": self._firewall_rules(snapshot),
             "drivers": [
                 {"name": ev.data.get("name"), "path": ev.data.get("image_path"),
                  "state": ev.data.get("state"), "start": ev.data.get("start"),
@@ -211,6 +232,32 @@ class ReportBuilder:
             [f["source"], f["item"], f["detail"], f["on_disk"]]
             for f in p.get("forensic_traces", [])
         ]
+        tl_rows = [
+            [t["time_iso"], t["category"], t["source"], t["detail"]]
+            for t in p.get("forensic_timeline", [])[:400]
+        ]
+        del_rows = [
+            [d["time_iso"], d["source"], d["item"], d["detail"]]
+            for d in p.get("forensic_deleted", [])
+        ]
+        dl_rows = [
+            [d["time_iso"], d["source"], d["item"], d["detail"], d["on_disk"]]
+            for d in p.get("forensic_downloads", [])
+        ]
+        sw_rows = [
+            [s["install_iso"] or s["install_date"] or "—", s["name"], s["version"], s["publisher"], s["location"]]
+            for s in p.get("installed_software", [])[:200]
+        ]
+        usb_rows = [
+            [u["last_seen_iso"] or "—", u["device"], u["serial"]]
+            for u in p.get("usb_devices", [])
+        ]
+        fw_rows = [
+            [f["action"], f["dir"], f["name"], f["path"], f["on_disk"]]
+            for f in p.get("firewall_rules", [])
+        ]
+        sys_ov = p.get("system_overview", {})
+        profiles_txt = ", ".join(pr.get("user", "") for pr in (sys_ov.get("user_profiles") or [])) or "—"
         drv_rows = [
             [d["name"], d["path"], d["state"], d["signature"]] for d in p["drivers"]
         ]
@@ -403,6 +450,17 @@ footer {{
 
 <section class="kpis">{kpi_html}</section>
 
+<h2>PC Day-1 Baseline &amp; Identity</h2>
+<div class="card"><p style="margin:0">
+  <b>First Installed / Day 1:</b> {esc(str(sys_ov.get("install_iso") or "unavailable"))}
+  {f"({sys_ov['days_since_install']} days ago)" if sys_ov.get("days_since_install") is not None else ""} ·
+  <b>Last Boot:</b> {esc(str(sys_ov.get("last_boot_iso") or "unavailable"))} ·
+  <b>Build:</b> {esc(str(sys_ov.get("product_name") or sys_ov.get("os") or "—"))} {esc(str(sys_ov.get("display_version") or ""))} ({esc(str(sys_ov.get("build") or "—"))})<br>
+  <b>MachineGuid:</b> <code>{esc(str(sys_ov.get("machine_guid") or "—"))}</code> ·
+  <b>BIOS:</b> {esc(str(sys_ov.get("bios") or "—"))} ·
+  <b>Profiles:</b> {esc(profiles_txt)}
+</p></div>
+
 <h2>Protected application policy</h2>
 <div class="card"><p style="margin:0">
   Monitoring targets: <b>{esc(protected)}</b> · sensitivity <b>{esc(str(p["policy"].get("sensitivity")))}</b>
@@ -427,6 +485,24 @@ footer {{
 
 <h2>Forensic execution traces &amp; exclusions</h2>
 {table(["Source", "Executable / Value", "Detail", "On disk"], forensic_rows, "no forensic traces recorded")}
+
+<h2>A-to-Z Chronological Forensic Timeline (Since PC Day 1)</h2>
+{table(["Timestamp (UTC)", "Category", "Source", "Event / Path"], tl_rows, "no timestamped forensic events recorded")}
+
+<h2>Deleted files, Recycle Bin &amp; anti-forensic tamper</h2>
+{table(["Timestamp", "Source", "Item", "Detail"], del_rows, "no deleted executable or tamper events recorded")}
+
+<h2>Downloads, RunMRU, Explorer MRU &amp; PowerShell History</h2>
+{table(["Timestamp", "Source", "Item", "URL / Command / Path", "On disk"], dl_rows, "no download or explorer history recorded")}
+
+<h2>Installed Software History</h2>
+{table(["Install Date", "Program", "Version", "Publisher", "Location"], sw_rows, "no installed software records")}
+
+<h2>USB / External Storage History</h2>
+{table(["Last Seen", "Device", "Serial"], usb_rows, "no USB storage devices recorded")}
+
+<h2>Non-OS Firewall Rules</h2>
+{table(["Action", "Dir", "Rule Name", "Application", "On disk"], fw_rows, "no non-OS firewall rules recorded")}
 
 <h2>Drivers</h2>
 {table(["Name", "Path", "State", "Signature"], drv_rows, "no drivers captured")}
@@ -458,6 +534,8 @@ footer {{
         if not isinstance(pe, dict) or not pe.get("is_pe"):
             return ""
         tags: List[str] = []
+        if pe.get("auth_sdk_hits"):
+            tags.append("auth:" + ",".join(pe["auth_sdk_hits"]))
         if pe.get("packers"):
             tags.append("pack:" + ",".join(pe["packers"]))
         if pe.get("cheat_keywords"):
@@ -527,12 +605,16 @@ footer {{
         for art in snapshot.artifacts:
             d = art.data
             akind = d.get("artifact") or ""
-            if akind in ("prefetch", "bam", "userassist"):
+            if akind in ("prefetch", "bam", "userassist", "shimcache", "muicache"):
                 exists = d.get("exists_on_disk")
+                ts_iso = d.get("last_run_iso") or d.get("last_modified_iso") or ""
+                detail = d.get("path") or f"run_count={d.get('run_count', 0)}"
+                if ts_iso:
+                    detail = f"{detail} ({ts_iso})"
                 rows.append({
                     "source": akind.upper(),
                     "item": d.get("executable") or d.get("path") or "",
-                    "detail": d.get("path") or f"run_count={d.get('run_count', 0)}",
+                    "detail": detail,
                     "on_disk": "Yes" if exists is True else "No (deleted)" if exists is False else "Unknown",
                 })
         for df in snapshot.defender:
@@ -550,4 +632,213 @@ footer {{
                 "detail": f"title='{ov.data.get('title')}' exstyle={ov.data.get('exstyle')}",
                 "on_disk": "Running",
             })
-        return rows[:250]
+        return rows[:500]
+
+    @staticmethod
+    def _parse_iso_ts(iso_s: str) -> Optional[float]:
+        if not iso_s:
+            return None
+        try:
+            return datetime.fromisoformat(iso_s.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+
+    def _forensic_timeline(self, session, snapshot, processes) -> List[Dict]:
+        events: List[Dict] = []
+
+        def add(ts: Optional[float], cat: str, src: str, detail: str, time_iso: str = "") -> None:
+            if not ts and not time_iso:
+                return
+            tval = float(ts) if ts else (self._parse_iso_ts(time_iso) or 0.0)
+            if tval <= 0:
+                return
+            events.append({
+                "ts": tval,
+                "time_iso": time_iso or format_iso(tval),
+                "category": cat,
+                "source": src,
+                "detail": detail[:320],
+            })
+
+        if snapshot.system:
+            s0 = snapshot.system[0].data
+            add(s0.get("install_ts"), "Day-1 Baseline", "OS InstallDate",
+                f"Windows installed: {s0.get('product_name') or s0.get('os')} (Owner={s0.get('registered_owner') or 'n/a'})",
+                s0.get("install_iso") or "")
+            for pr in s0.get("user_profiles") or []:
+                add(pr.get("created_ts"), "Day-1 Baseline", "User Profile",
+                    f"User profile created: {pr.get('user')} ({pr.get('path')})",
+                    pr.get("created_iso") or "")
+            if s0.get("last_boot_iso"):
+                add(None, "System Boot", "Win32_OS", "System booted", s0["last_boot_iso"])
+
+        for art in snapshot.artifacts:
+            d = art.data
+            ak = d.get("artifact") or ""
+            if ak == "installed_app" and d.get("install_ts"):
+                add(d.get("install_ts"), "Software Install", "Uninstall",
+                    f"Installed: {d.get('name')} {d.get('version') or ''} ({d.get('publisher') or 'unknown'})",
+                    d.get("install_iso") or "")
+            elif ak == "usb_device" and d.get("last_seen_ts"):
+                add(d.get("last_seen_ts"), "USB Storage", "USBSTOR",
+                    f"USB device: {d.get('device')} [serial {d.get('serial')}]",
+                    d.get("last_seen_iso") or "")
+            elif ak == "browser_download" and d.get("ts"):
+                add(d.get("ts"), "Download", f"Browser ({d.get('browser')})",
+                    f"{d.get('path')} ← {d.get('url')} (exists={d.get('exists_on_disk')})",
+                    d.get("ts_iso") or "")
+            elif ak == "prefetch":
+                if d.get("created_ts"):
+                    add(d.get("created_ts"), "Execution", "Prefetch (1st)",
+                        f"{d.get('executable')} first prefetched (runs={d.get('run_count')})",
+                        d.get("created_iso") or "")
+                if d.get("last_run_ts"):
+                    add(d.get("last_run_ts"), "Execution", "Prefetch (Last)",
+                        f"{d.get('executable')} executed (runs={d.get('run_count')})",
+                        d.get("last_run_iso") or "")
+            elif ak in ("bam", "userassist") and d.get("last_run_ts"):
+                add(d.get("last_run_ts"), "Execution", ak.upper(),
+                    f"{d.get('path') or d.get('executable')} (exists={d.get('exists_on_disk')})",
+                    d.get("last_run_iso") or "")
+            elif ak == "shimcache" and d.get("last_modified_ts"):
+                lowp = (d.get("path") or "").lower()
+                if not lowp.startswith("c:\\windows\\"):
+                    add(d.get("last_modified_ts"), "Execution/Shim", "ShimCache",
+                        f"{d.get('path')} (exists={d.get('exists_on_disk')})",
+                        d.get("last_modified_iso") or "")
+            elif ak == "recent_lnk" and d.get("ts"):
+                add(d.get("ts"), "File Access", "RecentShortcut",
+                    f"{d.get('path')} (exists={d.get('exists_on_disk')})", d.get("ts_iso") or "")
+            elif ak == "recycle_bin" and d.get("deleted_ts"):
+                add(d.get("deleted_ts"), "Deleted", "RecycleBin ($I)",
+                    f"Deleted: {d.get('path')} ({d.get('size')} bytes)",
+                    d.get("deleted_iso") or "")
+
+        for ev in snapshot.events:
+            tc = ev.data.get("time_created") or ""
+            if tc:
+                ch = ev.data.get("channel") or ev.source
+                eid = ev.data.get("event_id")
+                fields = ev.data.get("fields") or {}
+                summary = (
+                    fields.get("Image") or fields.get("TargetImage") or fields.get("NewProcessName")
+                    or fields.get("FilePath") or ev.data.get("task") or (ev.data.get("message") or "").splitlines()[0]
+                )
+                add(None, f"EVTX ({ch})", f"Event #{eid}", str(summary), tc)
+
+        for p in processes:
+            if p.created and not (p.path or "").lower().startswith("c:\\windows\\"):
+                add(p.created, "Live Process", p.name, f"Started: {p.path} (signed={p.signed})")
+
+        add(session.started, "Scan", "Devil's Eye", f"Completed {session.mode} scan ({session.scan_id})")
+        events.sort(key=lambda e: e["ts"])
+        if len(events) > 1200:
+            # Preserve earliest Day-1 anchors + latest events cleanly
+            events = events[:200] + events[-1000:]
+        return events
+
+    @staticmethod
+    def _forensic_deleted(snapshot) -> List[Dict]:
+        rows: List[Dict] = []
+        for art in snapshot.artifacts:
+            d = art.data
+            ak = d.get("artifact") or ""
+            if ak == "recycle_bin":
+                rows.append({
+                    "time_iso": d.get("deleted_iso") or "—",
+                    "source": "RecycleBin",
+                    "item": d.get("executable") or "",
+                    "detail": f"{d.get('path')} ({d.get('size')} bytes)",
+                })
+            elif ak in ("bam", "userassist", "shimcache", "muicache", "browser_download", "recent_lnk") and d.get("exists_on_disk") is False:
+                rows.append({
+                    "time_iso": d.get("last_run_iso") or d.get("last_modified_iso") or d.get("ts_iso") or "—",
+                    "source": f"{ak.upper()} (deleted)",
+                    "item": d.get("executable") or "",
+                    "detail": d.get("path") or "",
+                })
+        for ev in snapshot.events:
+            eid = ev.data.get("event_id")
+            ch = (ev.data.get("channel") or "").lower()
+            if (ch == "security" and eid in (1102, 4719)) or (ch == "system" and eid == 104) or ("defender" in ch and eid == 5001):
+                rows.append({
+                    "time_iso": ev.data.get("time_created") or "—",
+                    "source": f"{ev.data.get('channel')} #{eid}",
+                    "item": "Security/Audit Tamper",
+                    "detail": (ev.data.get("message") or "")[:240],
+                })
+        return rows[:300]
+
+    @staticmethod
+    def _forensic_downloads_and_mru(snapshot) -> List[Dict]:
+        rows: List[Dict] = []
+        for art in snapshot.artifacts:
+            d = art.data
+            ak = d.get("artifact") or ""
+            if ak == "browser_download":
+                ex = d.get("exists_on_disk")
+                rows.append({
+                    "time_iso": d.get("ts_iso") or "—",
+                    "source": f"Download:{d.get('browser')}",
+                    "item": d.get("executable") or "",
+                    "detail": f"{d.get('path')} | {d.get('url')}",
+                    "on_disk": "Yes" if ex is True else "No (deleted)" if ex is False else "Unknown",
+                })
+            elif ak in ("run_mru", "ps_history"):
+                rows.append({
+                    "time_iso": "—",
+                    "source": "RunMRU" if ak == "run_mru" else "PSHistory",
+                    "item": d.get("executable") or "powershell",
+                    "detail": d.get("command") or "",
+                    "on_disk": "—",
+                })
+            elif ak in ("recent_lnk", "comdlg_mru"):
+                ex = d.get("exists_on_disk")
+                rows.append({
+                    "time_iso": d.get("ts_iso") or "—",
+                    "source": d.get("subsource") or ak,
+                    "item": d.get("executable") or "",
+                    "detail": d.get("path") or "",
+                    "on_disk": "Yes" if ex is True else "No (deleted)" if ex is False else "Unknown",
+                })
+        return rows[:300]
+
+    @staticmethod
+    def _installed_software(snapshot) -> List[Dict]:
+        rows = [
+            {
+                "name": a.data.get("name") or "",
+                "version": a.data.get("version") or "",
+                "publisher": a.data.get("publisher") or "",
+                "install_date": a.data.get("install_date") or "",
+                "install_iso": a.data.get("install_iso") or "",
+                "location": a.data.get("location") or "",
+            }
+            for a in snapshot.artifacts if a.data.get("artifact") == "installed_app"
+        ]
+        rows.sort(key=lambda x: x["install_iso"] or x["install_date"] or "", reverse=True)
+        return rows[:400]
+
+    @staticmethod
+    def _usb_devices(snapshot) -> List[Dict]:
+        return [
+            {
+                "device": a.data.get("device") or "",
+                "serial": a.data.get("serial") or "",
+                "last_seen_iso": a.data.get("last_seen_iso") or "",
+            }
+            for a in snapshot.artifacts if a.data.get("artifact") == "usb_device"
+        ]
+
+    @staticmethod
+    def _firewall_rules(snapshot) -> List[Dict]:
+        return [
+            {
+                "name": a.data.get("name") or "",
+                "path": a.data.get("path") or "",
+                "action": a.data.get("action") or "",
+                "dir": a.data.get("dir") or "",
+                "on_disk": "Yes" if a.data.get("exists_on_disk") else "No (deleted)",
+            }
+            for a in snapshot.artifacts if a.data.get("artifact") == "firewall_rule"
+        ]

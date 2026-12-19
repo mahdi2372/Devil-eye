@@ -14,6 +14,7 @@ const CATEGORY_PANEL = {
 };
 
 let liveRows = [];
+let cachedTimeline = [];
 
 /* ---------- navigation ---------- */
 $$("nav a").forEach((a) =>
@@ -28,8 +29,10 @@ $$("nav a").forEach((a) =>
 
 /* ---------- actions ---------- */
 $("#btn-scan").addEventListener("click", () => startScan("scan"));
+$("#btn-forensic").addEventListener("click", () => startScan("forensic"));
 $("#btn-monitor").addEventListener("click", () => startScan("monitor"));
 $("#ev-filter").addEventListener("change", () => loadEvidence());
+$("#tl-filter").addEventListener("input", () => renderTimeline());
 
 async function startScan(mode) {
   toast(`Starting ${mode} pass…`);
@@ -181,9 +184,58 @@ async function refresh() {
       $("#tbl-forensic tbody").innerHTML = (rep.forensic_traces || [])
         .map((f) => `<tr><td>${esc(f.source)}</td><td>${esc(f.item)}</td><td>${esc(f.detail)}</td><td>${esc(f.on_disk)}</td></tr>`)
         .join("") || `<tr><td colspan="4" class="hint">no forensic traces recorded</td></tr>`;
+      renderForensicReport(rep);
     }
   } catch (_) { /* report not ready yet */ }
   $("#report-list").textContent = (st.latest.report_paths || []).join("\n");
+}
+
+function renderForensicReport(rep) {
+  const sys = rep.system_overview || {};
+  const profiles = (sys.user_profiles || []).map((p) => `${p.user} (${p.created_iso || "n/a"})`).join(", ") || "unavailable";
+  $("#forensic-baseline").textContent = [
+    `Hostname:         ${sys.hostname || "unavailable"}`,
+    `OS:               ${sys.product_name || sys.os || "unavailable"} ${sys.display_version || ""} (build ${sys.build || "n/a"})`,
+    `Day-1 Install:    ${sys.install_iso || "unavailable"}${sys.days_since_install != null ? ` (${sys.days_since_install} days ago)` : ""}`,
+    `Last Boot:        ${sys.last_boot_iso || "unavailable"}`,
+    `MachineGuid:      ${sys.machine_guid || "unavailable"}`,
+    `BIOS:             ${sys.bios || "unavailable"}`,
+    `Registered Owner: ${sys.registered_owner || "n/a"}`,
+    `User Profiles:    ${profiles}`,
+  ].join("\n");
+
+  cachedTimeline = rep.forensic_timeline || [];
+  renderTimeline();
+
+  $("#tbl-deleted tbody").innerHTML = (rep.forensic_deleted || [])
+    .map((d) => `<tr><td>${esc(d.time_iso)}</td><td>${esc(d.source)}</td><td>${esc(d.item)}</td><td>${esc(d.detail)}</td></tr>`)
+    .join("") || `<tr><td colspan="4" class="hint">no deleted executable or tamper events recorded</td></tr>`;
+
+  $("#tbl-downloads tbody").innerHTML = (rep.forensic_downloads || [])
+    .map((d) => `<tr><td>${esc(d.time_iso)}</td><td>${esc(d.source)}</td><td>${esc(d.item)}</td><td>${esc(d.detail)}</td><td>${esc(d.on_disk)}</td></tr>`)
+    .join("") || `<tr><td colspan="5" class="hint">no download or explorer history recorded</td></tr>`;
+
+  $("#tbl-software tbody").innerHTML = (rep.installed_software || [])
+    .map((s) => `<tr><td>${esc(s.install_iso || s.install_date || "—")}</td><td>${esc(s.name)}</td><td>${esc(s.version)}</td><td>${esc(s.publisher)}</td><td>${esc(s.location)}</td></tr>`)
+    .join("") || `<tr><td colspan="5" class="hint">no installed software records</td></tr>`;
+
+  $("#tbl-usb tbody").innerHTML = (rep.usb_devices || [])
+    .map((u) => `<tr><td>${esc(u.last_seen_iso || "—")}</td><td>${esc(u.device)}</td><td>${esc(u.serial)}</td></tr>`)
+    .join("") || `<tr><td colspan="3" class="hint">no USB storage devices recorded</td></tr>`;
+
+  $("#tbl-fw tbody").innerHTML = (rep.firewall_rules || [])
+    .map((f) => `<tr><td>${esc(f.action)}</td><td>${esc(f.dir)}</td><td>${esc(f.name)}</td><td>${esc(f.path)}</td><td>${esc(f.on_disk)}</td></tr>`)
+    .join("") || `<tr><td colspan="5" class="hint">no non-OS firewall rules recorded</td></tr>`;
+}
+
+function renderTimeline() {
+  const q = ($("#tl-filter").value || "").trim().toLowerCase();
+  const rows = q
+    ? cachedTimeline.filter((t) => `${t.time_iso} ${t.category} ${t.source} ${t.detail}`.toLowerCase().includes(q))
+    : cachedTimeline;
+  $("#tbl-timeline tbody").innerHTML = rows.slice(0, 400)
+    .map((t) => `<tr><td>${esc(t.time_iso)}</td><td>${esc(t.category)}</td><td>${esc(t.source)}</td><td>${esc(t.detail)}</td></tr>`)
+    .join("") || `<tr><td colspan="4" class="hint">no matching timeline events</td></tr>`;
 }
 
 function fillIndicatorTable(sel, rows) {
