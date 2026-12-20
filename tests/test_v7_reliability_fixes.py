@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import io
 import os
 import struct
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +25,8 @@ from devils_eye.collectors.pe_inspect import inspect_pe  # noqa: E402
 from devils_eye.collectors.processes import ProcessCollector  # noqa: E402
 from devils_eye.collectors.services import ServiceCollector  # noqa: E402
 from devils_eye.collectors import wmi_persist  # noqa: E402
+from devils_eye.api.server import DashboardState  # noqa: E402
+from devils_eye.cli_menu import _run_animated_scan  # noqa: E402
 from devils_eye.core.config import DEFAULT_POLICY, Policy  # noqa: E402
 from devils_eye.core.models import Evidence  # noqa: E402
 from devils_eye.core.platform_info import CmdResult, run_cmd  # noqa: E402
@@ -53,6 +59,68 @@ def _build_dotnet_pe(path: Path, payload: bytes) -> None:
 
 
 class V7ReliabilityFixTests(unittest.TestCase):
+    def test_console_scan_animation_runs_and_clears_its_status_line(self):
+        class TTY(io.StringIO):
+            def isatty(self):
+                return True
+
+        class FakeOrchestrator:
+            @staticmethod
+            def run(mode, offline_root=None):
+                time.sleep(0.16)
+                return mode, offline_root
+
+        output = TTY()
+        with mock.patch("sys.stdout", output):
+            result = _run_animated_scan(FakeOrchestrator(), "forensic")
+
+        self.assertEqual(result, ("forensic", None))
+        self.assertIn("DEVIL'S EYE", output.getvalue())
+        self.assertIn("\r" + (" " * 80) + "\r", output.getvalue())
+
+    def test_dashboard_exposes_live_scan_state_and_elapsed_start(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class FakeOrchestrator:
+            policy = Policy()
+
+            def run(self, mode):
+                started.set()
+                release.wait(timeout=2)
+                return SimpleNamespace(scan_id="scan-1", to_dict=lambda: {"scan_id": "scan-1"})
+
+        state = DashboardState(FakeOrchestrator())
+        worker = threading.Thread(target=state.run_scan, args=("forensic",))
+        worker.start()
+        try:
+            self.assertTrue(started.wait(timeout=1))
+            self.assertTrue(state.running)
+            self.assertEqual(state.running_mode, "forensic")
+            self.assertIsNotNone(state.started_at)
+            self.assertEqual(state.last_error, "")
+        finally:
+            release.set()
+            worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(state.running)
+        self.assertEqual(state.sessions[0].scan_id, "scan-1")
+
+    def test_dashboard_scan_failure_is_reported_and_clears_running_state(self):
+        class FakeOrchestrator:
+            policy = Policy()
+
+            @staticmethod
+            def run(mode):
+                raise RuntimeError("telemetry source failed")
+
+        state = DashboardState(FakeOrchestrator())
+        with self.assertLogs("devils_eye.api", level="ERROR"):
+            result = state.run_scan(mode="scan")
+        self.assertIsNone(result)
+        self.assertFalse(state.running)
+        self.assertEqual(state.last_error, "telemetry source failed")
+
     def test_run_cmd_handles_raw_non_cp1252_bytes_cleanly(self):
         # 0x8d crashes cp1252's text=True reader thread; UTF-8 + errors='replace' never crashes
         res = run_cmd(
@@ -312,6 +380,27 @@ class V7ReliabilityFixTests(unittest.TestCase):
         self.assertEqual(res.errors, [])
         self.assertEqual(len(res.evidences), 3)
         self.assertEqual(res.evidences[1].data["consumer_type"], "CommandLineEventConsumer")
+
+    def test_signature_unique_paths_skips_unprotected_system32_modules(self):
+        from devils_eye.collectors.signatures import SignatureCollector
+
+        ctx = PipelineContext(policy=Policy(), mode="scan", workspace=Path("."))
+        ctx.shared["processes"] = [
+            {"pid": 100, "name": "hd-player.exe", "path": r"C:\Program Files\BlueStacks\HD-Player.exe"},
+            {"pid": 200, "name": "git.exe", "path": r"C:\Program Files\Git\cmd\git.exe"},
+        ]
+        ctx.shared["modules"] = [
+            # Protected process OS DLL -> kept
+            {"pid": 100, "module_path": r"C:\Windows\System32\protected_check.dll"},
+            # Unprotected process OS DLL -> skipped (avoids 1000+ redundant WinVerifyTrust calls)
+            {"pid": 200, "module_path": r"C:\Windows\System32\git_redundant.dll"},
+            # Unprotected process 3rd-party DLL -> kept
+            {"pid": 200, "module_path": r"C:\Users\player\Desktop\cheat_hook.dll"},
+        ]
+        paths = [p.lower() for p in SignatureCollector()._unique_paths(ctx)]
+        self.assertIn(r"c:\windows\system32\protected_check.dll", paths)
+        self.assertIn(r"c:\users\player\desktop\cheat_hook.dll", paths)
+        self.assertNotIn(r"c:\windows\system32\git_redundant.dll", paths)
 
 
 if __name__ == "__main__":

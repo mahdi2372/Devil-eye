@@ -1307,7 +1307,7 @@ DE_EXPORT int de_verify_signatures(
                 wtd.dwUnionChoice = WTD_CHOICE_FILE;
                 wtd.pFile = &fi;
                 wtd.dwStateAction = WTD_STATEACTION_VERIFY;
-                wtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+                wtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE | WTD_NO_IE4_CHAIN_FLAG;
 
                 LONG st = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wtd);
                 if (st == ERROR_SUCCESS) {
@@ -1354,7 +1354,7 @@ DE_EXPORT int de_verify_signatures(
                                         cwtd.dwUnionChoice = WTD_CHOICE_CATALOG;
                                         cwtd.pCatalog = &wci;
                                         cwtd.dwStateAction = WTD_STATEACTION_VERIFY;
-                                        cwtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+                                        cwtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE | WTD_NO_IE4_CHAIN_FLAG;
 
                                         LONG cst = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &cwtd);
                                         if (cst == ERROR_SUCCESS) {

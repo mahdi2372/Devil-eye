@@ -73,6 +73,23 @@
       </div>
       <div class="t-badges" id="t-badges"></div>
       <button class="btn" onclick="window.print()"><svg class="ico" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg> Print Summary</button>
+      <div id="scan-progress" class="scan-progress" role="region" aria-label="Scan progress" aria-live="off" hidden>
+        <div class="scan-eye" aria-hidden="true">
+          <span class="eye-orbit"></span>
+          <svg viewBox="0 0 64 64" fill="none">
+            <path class="eye-outline" d="M5 32S14.5 15 32 15 59 32 59 32 49.5 49 32 49 5 32 5 32Z"/>
+            <circle class="eye-iris" cx="32" cy="32" r="11"/>
+            <circle class="eye-pupil" cx="32" cy="32" r="4"/>
+            <path class="eye-glint" d="M36 27l3-3"/>
+          </svg>
+          <span class="eye-scanline"></span>
+        </div>
+        <div class="scan-progress-copy">
+          <div class="scan-progress-heading"><strong id="scan-progress-title" aria-live="polite">Inspecting host telemetry</strong><span id="scan-elapsed">00:00 elapsed</span></div>
+          <div id="scan-progress-detail">The Eye is tracing processes, files and system signals.</div>
+          <div class="scan-track" role="progressbar" aria-label="Scan in progress" aria-valuemin="0" aria-valuemax="100" aria-valuetext="Scan is running; completion estimate unavailable"><span></span></div>
+        </div>
+      </div>
     </div>
 
     <div class="kpis" id="kpis"></div>

@@ -103,22 +103,36 @@ class SignatureCollector(Collector):
 
     # ------------------------------------------------------------------
     def _unique_paths(self, ctx: PipelineContext) -> List[str]:
-        seen: Dict[str, None] = {}
+        seen: Dict[str, str] = {}
+
+        def _add(raw_path: str) -> None:
+            p = expand_windows_path(raw_path)
+            if p and not is_self_meipass(p):
+                seen.setdefault(p.lower(), p)
+
+        protected_pids = {
+            int(proc.get("pid") or -1)
+            for proc in (ctx.shared.get("processes") or [])
+            if proc.get("pid") and ctx.policy.is_protected_name((proc.get("name") or "").lower())
+        }
         for proc in ctx.shared.get("processes") or []:
             p = expand_windows_path(proc.get("path") or "")
             if p and not is_self_process(proc.get("pid"), p):
-                seen.setdefault(p)
-        for ev_kind in ("module", "service", "driver"):
+                seen.setdefault(p.lower(), p)
+        for item in ctx.shared.get("modules") or []:
+            mpath = expand_windows_path(item.get("module_path") or "")
+            if not mpath or is_self_meipass(mpath):
+                continue
+            low = mpath.lower()
+            # Verify all non-OS modules everywhere + OS modules inside protected processes;
+            # skip hundreds of redundant WinSxS/System32 OS DLLs loaded into unrelated tools.
+            if not low.startswith(TRUSTED_OS_PREFIXES) or int(item.get("pid") or -1) in protected_pids:
+                seen.setdefault(low, mpath)
+        for ev_kind in ("service", "driver"):
             for item in ctx.shared.get(f"{ev_kind}s") or []:
-                p = expand_windows_path(item.get("module_path") or item.get("image_path") or "")
-                if p and not is_self_meipass(p):
-                    seen.setdefault(p)
+                _add(item.get("module_path") or item.get("image_path") or "")
         for ov in ctx.shared.get("overlays") or []:
-            p = expand_windows_path(ov.get("process_path") or "")
-            if p:
-                seen.setdefault(p)
+            _add(ov.get("process_path") or "")
         for ep in ctx.shared.get("extra_binary_paths") or []:
-            p = expand_windows_path(ep)
-            if p and not is_self_meipass(p):
-                seen.setdefault(p)
-        return list(seen)
+            _add(ep)
+        return list(seen.values())

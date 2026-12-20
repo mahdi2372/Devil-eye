@@ -40,8 +40,10 @@ def cmd_scan(args) -> int:
         tournament_secret=getattr(args, "tournament_secret", "") or "",
     )
     try:
+        from .cli_menu import _run_animated_scan
+
         mode = "forensic" if getattr(args, "forensic", False) else "scan"
-        session = orch.run(mode=mode)
+        session = _run_animated_scan(orch, mode=mode)
         v = session.verdict
         print(f"\n{'=' * 62}\n{APP_NAME} v{__version__} — scan {session.scan_id} ({mode})")
         print(f"VERDICT:  {v.level}   score={v.score:.1f}/100   confidence={v.confidence:.0%}   coverage={v.telemetry_coverage:.0%}")
@@ -66,15 +68,24 @@ def cmd_scan(args) -> int:
 
 
 def cmd_monitor(args) -> int:
+    import time
+
     from .pipeline.orchestrator import Orchestrator
 
     orch = Orchestrator(policy=_load_policy(args), etw=args.etw,
                         tournament_secret=getattr(args, "tournament_secret", "") or "")
     try:
-        for session in orch.monitor(interval=args.interval, iterations=args.iterations):
+        from .cli_menu import _run_animated_scan
+
+        count = 0
+        while args.iterations is None or count < args.iterations:
+            session = _run_animated_scan(orch, mode="monitor")
             v = session.verdict
             new = ", ".join(session.new_subjects) or "none"
             print(f"[monitor] {session.scan_id} {v.level} score={v.score:.1f} new_subjects: {new}")
+            count += 1
+            if args.iterations is None or count < args.iterations:
+                time.sleep(args.interval)
         return 0
     finally:
         orch.store.close()
@@ -103,7 +114,9 @@ def cmd_offline(args) -> int:
     orch = Orchestrator(policy=_load_policy(args),
                         tournament_secret=getattr(args, "tournament_secret", "") or "")
     try:
-        session = orch.run(mode="offline", offline_root=Path(args.root))
+        from .cli_menu import _run_animated_scan
+
+        session = _run_animated_scan(orch, mode="offline", offline_root=Path(args.root))
         v = session.verdict
         print(f"\n{APP_NAME} v{__version__} — offline scan {session.scan_id} ({args.root})")
         print(f"VERDICT: {v.level}  score={v.score:.1f}/100  evidence={session.evidence_count}")

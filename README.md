@@ -26,6 +26,8 @@ When you double-click `DevilsEye.exe` (or run `python -m devils_eye` with no sub
 1. On Windows, Devil's Eye automatically triggers a **UAC Administrator prompt** (`--no-elevate` skips) so NTFS USN Journal, MFT records, live process handles, RAM strings, and boot/kernel telemetry run at full depth — degrading gracefully if UAC is declined.
 2. An interactive console menu opens with full control:
 
+While a scan runs, the console and dashboard show the animated Devil's Eye, a moving indeterminate scan bar, and elapsed time. The scan does not display a guessed completion percentage; dashboard scan failures are shown as errors.
+
 | Option | Action | Best For |
 |---|---|---|
 | `[1]` | **Quick Scan + Liquid Glass Dashboard** | Fast check of running processes, DLLs, handles & browser UI |

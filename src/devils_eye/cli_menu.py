@@ -12,6 +12,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Callable, Optional
@@ -117,6 +118,40 @@ def _print_verdict(session) -> None:
     print(_c("-" * 68, "90"))
 
 
+def _run_animated_scan(orch, mode: str, offline_root: Optional[Path] = None):
+    """Run a scan with an honest, indeterminate eye animation on interactive terminals."""
+    if not getattr(sys.stdout, "isatty", lambda: False)():
+        return orch.run(mode=mode, offline_root=offline_root)
+
+    stop = threading.Event()
+
+    def animate() -> None:
+        start = time.monotonic()
+        frame = 0
+        eyes = ("◉", "◎", "◉", "◎")
+        width = 18
+        while not stop.wait(0.12):
+            step = frame % (2 * (width - 1))
+            pos = step if step < width else 2 * (width - 1) - step
+            bar = "·" * pos + "◆" + "·" * (width - 1 - pos)
+            elapsed = int(time.monotonic() - start)
+            clock = f"{elapsed // 60:02d}:{elapsed % 60:02d}"
+            line = f"  {eyes[frame % len(eyes)]} DEVIL'S EYE  {mode.upper():<8} [{bar}] {clock}"
+            sys.stdout.write("\r" + _c(line, "96;1"))
+            sys.stdout.flush()
+            frame += 1
+
+    worker = threading.Thread(target=animate, name="devils-eye-progress", daemon=True)
+    worker.start()
+    try:
+        return orch.run(mode=mode, offline_root=offline_root)
+    finally:
+        stop.set()
+        worker.join(timeout=1.0)
+        sys.stdout.write("\r" + (" " * 80) + "\r")
+        sys.stdout.flush()
+
+
 def _launch_dashboard_for(orch, seed_sessions=None, initial_scan: bool = False) -> None:
     from .api.server import serve
 
@@ -156,7 +191,7 @@ def _run_scan_flow(
     )
     try:
         print(_c(f"\n  Running {mode} inspection (read-only)...", "96"))
-        session = orch.run(mode=mode)
+        session = _run_animated_scan(orch, mode=mode)
         _print_verdict(session)
         if open_browser:
             _launch_dashboard_for(orch, seed_sessions=[session], initial_scan=False)
@@ -184,10 +219,12 @@ def _action_monitor(policy: Optional[Policy]) -> None:
     orch = Orchestrator(policy=policy or Policy.load())
     print(_c("\n  Live Monitor started (10s sweep, Ctrl+C to return to menu)...", "96"))
     try:
-        for sess in orch.monitor(interval=10.0, iterations=None):
+        while True:
+            sess = _run_animated_scan(orch, mode="monitor")
             v = sess.verdict
             new = ", ".join(sess.new_subjects) or "none"
             print(f"  [monitor] {sess.scan_id}  {v.level} ({v.score:.1f}/100)  new: {new}")
+            time.sleep(10.0)
     except KeyboardInterrupt:
         print("\n  Monitor stopped.")
     finally:
@@ -221,7 +258,7 @@ def _action_offline(policy: Optional[Policy]) -> None:
         return
     orch = Orchestrator(policy=policy or Policy.load())
     try:
-        sess = orch.run(mode="offline", offline_root=root)
+        sess = _run_animated_scan(orch, mode="offline", offline_root=root)
         _print_verdict(sess)
     finally:
         orch.store.close()

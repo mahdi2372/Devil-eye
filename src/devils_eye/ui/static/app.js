@@ -7,6 +7,9 @@ let liveRows = [];
 let cachedTimeline = [];
 let autoMonTimer = null;
 let lastScanId = "";
+let wasRunning = false;
+let scanStartedAt = 0;
+let scanMode = "scan";
 
 /* ---------- navigation ---------- */
 $$("nav a").forEach((a) =>
@@ -59,33 +62,88 @@ function playAlertChime() {
 }
 
 async function startScan(mode) {
+  if (wasRunning) {
+    toast("A scan is already running.");
+    return;
+  }
+  wasRunning = true;
+  scanStartedAt = Date.now() / 1000;
+  scanMode = mode;
+  renderScanProgress(true);
   toast(`Starting ${mode} pass...`);
-  const res = await fetch("/api/scan", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      mode,
-      etw: $("#chk-etw").checked,
-      adb_check: $("#chk-adb").checked,
-      threat_intel: $("#chk-ti").checked,
-    }),
-  });
-  const data = await res.json();
-  if (data.error) toast("Warning: " + data.error);
-  else setTimeout(refreshLoop, 1200);
+  try {
+    const res = await fetch("/api/scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode,
+        etw: $("#chk-etw").checked,
+        adb_check: $("#chk-adb").checked,
+        threat_intel: $("#chk-ti").checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      if (res.status === 409) {
+        toast("Another scan is already running.");
+        await pollScanStatus();
+        return;
+      }
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    if (data.started_at) scanStartedAt = data.started_at;
+    setTimeout(pollScanStatus, 350);
+  } catch (err) {
+    wasRunning = false;
+    renderScanProgress(false);
+    toast("Could not start scan: " + (err.message || String(err)));
+  }
 }
 
-let pollTimer = null;
-function refreshLoop() {
-  clearTimeout(pollTimer);
-  pollTimer = setTimeout(async () => {
-    const st = await getJSON("/api/status");
-    if (st.running) refreshLoop();
-    else {
-      refresh();
+function renderScanProgress(running, mode = scanMode, startedAt = scanStartedAt) {
+  const card = $("#scan-progress");
+  if (!card) return;
+  card.hidden = !running;
+  if (!running) return;
+
+  scanMode = mode || scanMode;
+  if (startedAt) scanStartedAt = startedAt;
+  const label = scanMode === "forensic" ? "Deep forensic pass" : scanMode === "monitor" ? "Live monitor sweep" : "Quick integrity scan";
+  $("#scan-progress-title").textContent = label + " in progress";
+  $("#scan-progress-detail").textContent = scanMode === "forensic"
+    ? "Tracing execution history, files, boot posture and live telemetry."
+    : scanMode === "monitor"
+      ? "Watching processes, modules, handles and system signals."
+      : "Tracing processes, loaded modules and host integrity signals.";
+  const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - scanStartedAt));
+  const hours = Math.floor(elapsed / 3600);
+  const minutes = Math.floor((elapsed % 3600) / 60);
+  const seconds = elapsed % 60;
+  $("#scan-elapsed").textContent = `${hours ? String(hours).padStart(2, "0") + ":" : ""}${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")} elapsed`;
+}
+
+async function pollScanStatus() {
+  let st;
+  try {
+    st = await getJSON("/api/status");
+  } catch (_) {
+    return;
+  }
+  if (st.running) {
+    wasRunning = true;
+    renderScanProgress(true, st.running_mode, st.started_at);
+  } else if (wasRunning) {
+    wasRunning = false;
+    renderScanProgress(false);
+    if (st.last_error) {
+      toast("Scan failed: " + st.last_error);
+    } else {
+      await refresh();
       toast("Scan complete.");
     }
-  }, 1100);
+  } else {
+    renderScanProgress(false);
+  }
 }
 
 /* ---------- data helpers ---------- */
@@ -406,7 +464,5 @@ window.showEvidence = function (subject) {
 
 /* ---------- boot ---------- */
 refresh();
-setInterval(async () => {
-  const st = await getJSON("/api/status").catch(() => null);
-  if (st && st.running) toast("scan in progress...");
-}, 5000);
+pollScanStatus();
+setInterval(pollScanStatus, 950);

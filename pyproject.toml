@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "devils-eye"
-version = "0.7.2"
+version = "0.7.3"
 description = "Devil's Eye - defensive, evidence-driven Windows anti-cheat / endpoint integrity monitor"
 readme = "README.md"
 requires-python = ">=3.10"
