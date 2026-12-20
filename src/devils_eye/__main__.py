@@ -39,38 +39,45 @@ def cmd_scan(args) -> int:
         vt_api_key=getattr(args, "vt_api_key", "") or "",
         tournament_secret=getattr(args, "tournament_secret", "") or "",
     )
-    mode = "forensic" if getattr(args, "forensic", False) else "scan"
-    session = orch.run(mode=mode)
-    v = session.verdict
-    print(f"\n{'=' * 62}\n{APP_NAME} v{__version__} — scan {session.scan_id} ({mode})")
-    print(f"VERDICT:  {v.level}   score={v.score:.1f}/100   confidence={v.confidence:.0%}   coverage={v.telemetry_coverage:.0%}")
-    print("-" * 62)
-    for line in v.rationale:
-        print(" •", line)
-    if session.limitations:
+    try:
+        mode = "forensic" if getattr(args, "forensic", False) else "scan"
+        session = orch.run(mode=mode)
+        v = session.verdict
+        print(f"\n{'=' * 62}\n{APP_NAME} v{__version__} — scan {session.scan_id} ({mode})")
+        print(f"VERDICT:  {v.level}   score={v.score:.1f}/100   confidence={v.confidence:.0%}   coverage={v.telemetry_coverage:.0%}")
         print("-" * 62)
-        print(f"telemetry limitations ({len(session.limitations)}):")
-        for lim in session.limitations[:8]:
-            print(f"  - {lim.source}: {lim.reason}")
-    print("-" * 62)
-    for path in session.report_paths:
-        print("report:", path)
-    if args.json_out:
-        with open(args.json_out, "w", encoding="utf-8") as fh:
-            json.dump(session.to_dict(), fh, indent=2, default=str)
-        print("json:", args.json_out)
-    return 0
+        for line in v.rationale:
+            print(" •", line)
+        if session.limitations:
+            print("-" * 62)
+            print(f"telemetry limitations ({len(session.limitations)}):")
+            for lim in session.limitations[:8]:
+                print(f"  - {lim.source}: {lim.reason}")
+        print("-" * 62)
+        for path in session.report_paths:
+            print("report:", path)
+        if args.json_out:
+            with open(args.json_out, "w", encoding="utf-8") as fh:
+                json.dump(session.to_dict(), fh, indent=2, default=str)
+            print("json:", args.json_out)
+        return 0
+    finally:
+        orch.store.close()
 
 
 def cmd_monitor(args) -> int:
     from .pipeline.orchestrator import Orchestrator
 
-    orch = Orchestrator(policy=_load_policy(args), etw=args.etw)
-    for session in orch.monitor(interval=args.interval, iterations=args.iterations):
-        v = session.verdict
-        new = ", ".join(session.new_subjects) or "none"
-        print(f"[monitor] {session.scan_id} {v.level} score={v.score:.1f} new_subjects: {new}")
-    return 0
+    orch = Orchestrator(policy=_load_policy(args), etw=args.etw,
+                        tournament_secret=getattr(args, "tournament_secret", "") or "")
+    try:
+        for session in orch.monitor(interval=args.interval, iterations=args.iterations):
+            v = session.verdict
+            new = ", ".join(session.new_subjects) or "none"
+            print(f"[monitor] {session.scan_id} {v.level} score={v.score:.1f} new_subjects: {new}")
+        return 0
+    finally:
+        orch.store.close()
 
 
 def cmd_serve(args) -> int:
@@ -93,17 +100,21 @@ def cmd_offline(args) -> int:
     from pathlib import Path
     from .pipeline.orchestrator import Orchestrator
 
-    orch = Orchestrator(policy=_load_policy(args))
-    session = orch.run(mode="offline", offline_root=Path(args.root))
-    v = session.verdict
-    print(f"\n{APP_NAME} v{__version__} — offline scan {session.scan_id} ({args.root})")
-    print(f"VERDICT: {v.level}  score={v.score:.1f}/100  evidence={session.evidence_count}")
-    for path in session.report_paths:
-        print("report:", path)
-    if args.json_out:
-        with open(args.json_out, "w", encoding="utf-8") as fh:
-            json.dump(session.to_dict(), fh, indent=2, default=str)
-    return 0
+    orch = Orchestrator(policy=_load_policy(args),
+                        tournament_secret=getattr(args, "tournament_secret", "") or "")
+    try:
+        session = orch.run(mode="offline", offline_root=Path(args.root))
+        v = session.verdict
+        print(f"\n{APP_NAME} v{__version__} — offline scan {session.scan_id} ({args.root})")
+        print(f"VERDICT: {v.level}  score={v.score:.1f}/100  evidence={session.evidence_count}")
+        for path in session.report_paths:
+            print("report:", path)
+        if args.json_out:
+            with open(args.json_out, "w", encoding="utf-8") as fh:
+                json.dump(session.to_dict(), fh, indent=2, default=str)
+        return 0
+    finally:
+        orch.store.close()
 
 
 def cmd_export(args) -> int:
@@ -167,66 +178,22 @@ def cmd_verify_db(args) -> int:
         store.close()
 
 
-def cmd_oneclick() -> int:
-    """Double-click experience: full scan, report, then dashboard + browser.
-
-    Designed for the packaged EXE: nothing is required from the user, the
-    console stays open for progress, errors pause instead of flashing away,
-    and a busy dashboard port automatically moves to the next free one.
+def cmd_oneclick(elevated_declined: bool = False) -> int:
+    """Double-click experience: auto-elevates to Administrator via Windows UAC
+    and opens the interactive console menu with all scan & forensic options.
     """
-    import socket
-    import sys
-    import threading
-    import webbrowser
+    from .cli_menu import run_interactive_menu
 
-    from .api.server import serve
-    from .pipeline.orchestrator import Orchestrator
-
-    frozen = getattr(sys, "frozen", False)
-
-    def pick_port(start: int = 8080) -> int:
-        for port in range(start, start + 20):
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                try:
-                    s.bind(("127.0.0.1", port))
-                    return port
-                except OSError:
-                    continue
-        return start
-
-    try:
-        print(f"{APP_NAME} v{__version__} — one-click workflow")
-        print("1/3 running full inspection ...")
-        orch = Orchestrator()
-        session = orch.run(mode="scan")
-        v = session.verdict
-        print(f"2/3 VERDICT: {v.level}  score={v.score:.1f}/100  confidence={v.confidence:.0%}")
-        for line in v.rationale[:5]:
-            print("    •", line)
-        for path in session.report_paths:
-            print("    report:", path)
-        port = pick_port()
-        url = f"http://127.0.0.1:{port}/"
-        print(f"3/3 opening dashboard at {url}  (close this console window to stop)")
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-        serve(host="127.0.0.1", port=port, policy=orch.policy, initial_scan=False,
-              orchestrator=orch, seed_sessions=[session])
-        return 0
-    except KeyboardInterrupt:
-        return 0
-    except Exception as exc:  # noqa: BLE001 — double-click must never flash-crash
-        print(f"\n[Devil's Eye] fatal error: {exc}")
-        if frozen:
-            try:
-                input("Press Enter to close this window...")
-            except (EOFError, OSError):
-                pass
-        return 1
+    return run_interactive_menu(elevated_declined=elevated_declined)
 
 
 def main(argv=None) -> int:
+    import os
+
     parser = argparse.ArgumentParser(prog="devils-eye", description=f"{APP_NAME} — defensive Windows integrity monitor")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
+    parser.add_argument("--no-elevate", action="store_true", help="do not request UAC elevation on double-click")
+    parser.add_argument("--elevated-attempt", action="store_true", help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=False)
 
     common = argparse.ArgumentParser(add_help=False)
@@ -237,6 +204,7 @@ def main(argv=None) -> int:
     common.add_argument("--vt-api-key", type=str, default="", help="opt-in: VirusTotal API key for hash lookup")
     common.add_argument("--tournament-secret", type=str, default="", help="optional HMAC key to seal/verify reports")
     common.add_argument("--elevate", action="store_true", help="request Windows UAC elevation if not admin")
+    common.add_argument("--elevated-attempt", action="store_true", help=argparse.SUPPRESS)
     common.add_argument("--verbose", action="store_true")
 
     p_scan = sub.add_parser("scan", parents=[common], help="one-shot full scan")
@@ -288,19 +256,28 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     import logging
 
+    from .core.platform_info import is_elevated, is_windows, try_elevate_self
+
     setup_logging(logging.DEBUG if getattr(args, "verbose", False) else logging.INFO)
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+
     if getattr(args, "elevate", False):
-        from .core.platform_info import is_elevated, is_windows
-        if is_windows() and not is_elevated():
-            import ctypes
-            rest = [a for a in (argv if argv is not None else sys.argv[1:]) if a != "--elevate"]
-            params = " ".join(f'"{x}"' if " " in x else x for x in rest)
-            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
-            if rc > 32:
+        if is_windows() and not is_elevated() and not getattr(args, "elevated_attempt", False):
+            if try_elevate_self(raw_argv):
                 return 0
     if getattr(args, "func", None) is None:
-        # No subcommand → one-click experience (double-click on the EXE).
-        return cmd_oneclick()
+        # Double-click / no subcommand → auto-elevate to Administrator, then open menu.
+        declined = False
+        auto_ok = (
+            not getattr(args, "no_elevate", False)
+            and not getattr(args, "elevated_attempt", False)
+            and os.environ.get("DEVILSEYE_NO_ELEVATE") != "1"
+        )
+        if auto_ok and is_windows() and not is_elevated():
+            if try_elevate_self(raw_argv):
+                return 0
+            declined = True
+        return cmd_oneclick(elevated_declined=declined)
     return args.func(args)
 
 

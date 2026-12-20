@@ -1,4 +1,4 @@
 """Devil's Eye — defensive, evidence-driven Windows anti-cheat platform."""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 APP_NAME = "Devil's Eye"

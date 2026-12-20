@@ -65,10 +65,11 @@ jobs:
             "Single-file EXE built: $((Get-Item dist\DevilsEye.exe).Length) bytes" >> $env:GITHUB_STEP_SUMMARY
           }
 
-      - name: Smoke-test the EXE (selftest, native DLL symbols & verify-report)
+      - name: Smoke-test the EXE (selftest, menu, native DLL symbols & verify-report)
         run: |
           .\dist\DevilsEye.exe --version
           .\dist\DevilsEye.exe selftest
+          "0" | .\dist\DevilsEye.exe --no-elevate | Out-Null
           if (Test-Path src\devils_eye\native\DevilsEyeNative.dll) {
             Write-Host "DevilsEyeNative.dll compiled & bundled: $((Get-Item src\devils_eye\native\DevilsEyeNative.dll).Length) bytes"
           }

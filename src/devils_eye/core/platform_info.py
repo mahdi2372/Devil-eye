@@ -51,6 +51,28 @@ def is_elevated() -> bool:
         return False
 
 
+def try_elevate_self(extra_args: Optional[Sequence[str]] = None) -> bool:
+    """Request Windows UAC elevation for the current executable/module.
+
+    Returns True when an elevated child instance was successfully launched
+    (so the current unelevated process should exit cleanly). Always adds
+    ``--elevated-attempt`` to prevent UAC prompt loops if denied or disabled.
+    """
+    if not is_windows() or is_elevated():
+        return False
+    try:
+        import ctypes
+
+        base = [] if getattr(sys, "frozen", False) else ["-m", "devils_eye"]
+        args = [a for a in (extra_args or ()) if a not in ("--elevate", "--no-elevate", "--elevated-attempt")]
+        full = base + ["--elevated-attempt"] + args
+        params = " ".join(f'"{x}"' if (" " in x or not x) else x for x in full)
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
+        return int(rc) > 32
+    except Exception:
+        return False
+
+
 @dataclass
 class CmdResult:
     returncode: int
