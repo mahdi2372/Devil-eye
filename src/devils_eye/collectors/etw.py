@@ -46,10 +46,12 @@ class EtwCollector(Collector):
         if not is_windows():
             return r
 
-        res = run_cmd(["logman", "query", "providers"], timeout=20)
+        res = run_cmd(["wevtutil", "ep"], timeout=8)
+        if res is None or not res.ok:
+            res = run_cmd(["logman", "query", "providers"], timeout=15)
         if res is None or not res.ok:
             r.availability.append(
-                TelemetryAvailability("ETW provider list", False, "logman unavailable", self.weight, "etw")
+                TelemetryAvailability("ETW provider list", False, "provider enumeration unavailable", self.weight, "etw")
             )
         else:
             text = res.stdout

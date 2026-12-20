@@ -237,15 +237,27 @@ class HandleAndUsnCollector(Collector):
                     pids.append(pid)
 
         target_names = {"explorer.exe", "searchindexer.exe", "dwm.exe", "csrss.exe", "lsass.exe"}
+        # 1) Protected emulators & core system processes
         for p in procs:
             pid = int(p.get("pid") or 0)
             name = (p.get("name") or "").lower()
-            if pid <= 4 or is_self_process(pid) or pid in seen_pids:
+            if pid <= 4 or is_self_process(pid, p.get("path") or "") or pid in seen_pids:
                 continue
-            if name in target_names or ctx.policy.is_protected_name(name):
+            if ctx.policy.is_protected_name(name) or name in target_names:
                 seen_pids.add(pid)
                 pids.append(pid)
-                if len(pids) >= 20:
+                if len(pids) >= 16:
+                    break
+        # 2) Running 3rd-party / user-directory EXEs (catches packed panels decrypted in RAM)
+        for p in procs:
+            pid = int(p.get("pid") or 0)
+            ppath = (p.get("path") or "").lower()
+            if pid <= 4 or not ppath or is_self_process(pid, ppath) or pid in seen_pids:
+                continue
+            if not ppath.startswith(("c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\")):
+                seen_pids.add(pid)
+                pids.append(pid)
+                if len(pids) >= 28:
                     break
 
         if not pids:

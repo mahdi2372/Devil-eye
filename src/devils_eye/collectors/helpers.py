@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..core.platform_info import run_cmd
+
+_HELPERS_LOG = logging.getLogger("devils_eye.collectors.helpers")
+# Per-process memo keyed by (path_lower, file_size, mtime_ns) so repeat/staging/monitor
+# scans don't re-invoke WinVerifyTrust on identical unchanged files.
+_SIG_MEMO: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
 
 PS_JSON_PROLOGUE = (
     "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
@@ -66,7 +73,22 @@ def verify_signatures_batch(paths: List[str]) -> tuple[Dict[str, Dict[str, Any]]
     from ..native import native_available, verify_signatures_native
 
     out: Dict[str, Dict[str, Any]] = {}
-    remaining: List[str] = list(paths)
+    remaining: List[str] = []
+    cached_hits = 0
+    memo_keys: Dict[str, Tuple[str, int, int]] = {}
+    for p in paths:
+        low = str(p).lower()
+        try:
+            st = Path(p).stat()
+            mkey = (low, int(st.st_size), int(st.st_mtime_ns))
+            memo_keys[low] = mkey
+            if mkey in _SIG_MEMO:
+                out[low] = dict(_SIG_MEMO[mkey])
+                cached_hits += 1
+                continue
+        except OSError:
+            pass
+        remaining.append(p)
 
     def normalized_row(path: str, status: str, publisher: str = "", not_after: str = "", timestamp: str = "") -> Dict[str, Any]:
         status = status or "UnknownError"
@@ -88,17 +110,27 @@ def verify_signatures_batch(paths: List[str]) -> tuple[Dict[str, Dict[str, Any]]
             "chain_valid": chain_valid,
         }
 
+    t_nat = time.monotonic()
+    nat_count = 0
     if native_available() and remaining:
         native_rows = verify_signatures_native(remaining)
         if native_rows is not None:
             for row in native_rows:
                 p = str(row.get("path") or "")
                 if p:
-                    out[p.lower()] = normalized_row(
+                    low = p.lower()
+                    nr = normalized_row(
                         p, row.get("status") or "UnknownError", row.get("publisher") or ""
                     )
+                    out[low] = nr
+                    if low in memo_keys:
+                        _SIG_MEMO[memo_keys[low]] = nr
+                    nat_count += 1
             remaining = [p for p in remaining if p.lower() not in out]
+    nat_elapsed = time.monotonic() - t_nat
 
+    t_ps = time.monotonic()
+    ps_count = len(remaining)
     failed_batches = 0
     for i in range(0, len(remaining), 48):
         chunk = remaining[i : i + 48]
@@ -119,13 +151,21 @@ def verify_signatures_batch(paths: List[str]) -> tuple[Dict[str, Dict[str, Any]]
         for row in rows:
             p = row.get("Path") or ""
             if p:
-                out[p.lower()] = normalized_row(
+                low = p.lower()
+                nr = normalized_row(
                     p,
                     row.get("Status") or "UnknownError",
                     row.get("Publisher") or "",
                     row.get("NotAfter") or "",
                     row.get("Timestamp") or "",
                 )
+                out[low] = nr
+                if low in memo_keys:
+                    _SIG_MEMO[memo_keys[low]] = nr
+    _HELPERS_LOG.debug(
+        "sig_batch: total=%d cached=%d native=%d(%.2fs) ps=%d(%.2fs)",
+        len(paths), cached_hits, nat_count, nat_elapsed, ps_count, time.monotonic() - t_ps,
+    )
     return out, failed_batches
 
 
@@ -229,6 +269,45 @@ PRIORITY_BINARY_RE = re.compile(
 )
 
 
+C_DRIVE_SDK_SKIP_PREFIXES = (
+    "rtools", "vcpkg", "strawberry", "mingw", "llvm", "hostedtoolcache",
+    "python", "msys", "cygwin", "perl", "ruby", "perflogs", "recovery",
+    "intel", "amd", "nvidia", "$windows.",
+)
+
+
+def _shell_folder_paths() -> List[Path]:
+    """Resolve redirected Desktop/Documents/Downloads (e.g. OneDrive, D:\\Downloads)."""
+    out: List[Path] = []
+    up = os.environ.get("USERPROFILE", "")
+    for od_env in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        od = os.environ.get(od_env)
+        if od:
+            for sub in ("Desktop", "Documents", "Downloads"):
+                out.append(Path(od) / sub)
+    if up:
+        for sub in ("Desktop", "Documents", "Downloads"):
+            out.append(Path(up) / "OneDrive" / sub)
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            0, winreg.KEY_READ,
+        ) as k:
+            for val_name in ("Desktop", "Personal", "{374DE290-123F-4565-9164-39C4925E467B}"):
+                try:
+                    raw_val, _ = winreg.QueryValueEx(k, val_name)
+                    if isinstance(raw_val, str) and raw_val:
+                        out.append(Path(os.path.expandvars(raw_val)))
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return out
+
+
 def default_user_scan_roots(
     include_drives: bool = True,
     user_depth: int = 3,
@@ -237,9 +316,9 @@ def default_user_scan_roots(
 ) -> List[Tuple[Path, int, bool]]:
     """Return ``(root_path, max_depth, filter_appdata_noise)`` scan roots.
 
-    Prioritizes user staging directories (Downloads, Desktop, Temp, Documents,
-    Public), then AppData/ProgramData (with noisy browser/IDE cache filtering),
-    then non-OS top-level folders across fixed drives C:..J:.
+    Prioritizes user staging directories (Downloads, Desktop, OneDrive, Temp,
+    Documents, Public), then AppData/ProgramData (with noisy browser/IDE cache
+    filtering), then non-OS custom folders across fixed drives C:..J:.
     """
     roots: List[Tuple[Path, int, bool]] = []
     seen_roots = set()
@@ -254,6 +333,9 @@ def default_user_scan_roots(
         if key not in seen_roots:
             seen_roots.add(key)
             roots.append((p, depth, filter_noise))
+
+    for sp in _shell_folder_paths():
+        _add(sp, user_depth, False)
 
     for env_key, sub in (
         ("USERPROFILE", "Downloads"),
@@ -273,6 +355,7 @@ def default_user_scan_roots(
             _add(Path(base), appdata_depth, True)
 
     if include_drives:
+        sys_drv = os.environ.get("SystemDrive", "C:")[0].upper()
         for letter in "CDEFGHIJ":
             drv = Path(f"{letter}:\\")
             if not drv.is_dir():
@@ -280,8 +363,11 @@ def default_user_scan_roots(
             try:
                 for child in drv.iterdir():
                     low = child.name.lower()
-                    if child.is_dir() and low not in SYSTEM_SKIP_DIRS and low != "users":
-                        _add(child, drive_depth, False)
+                    if not child.is_dir() or low in SYSTEM_SKIP_DIRS or low in ("users", "programdata"):
+                        continue
+                    if letter == sys_drv and low.startswith(C_DRIVE_SDK_SKIP_PREFIXES) and not PRIORITY_BINARY_RE.search(low):
+                        continue
+                    _add(child, drive_depth, False)
             except OSError:
                 continue
     return roots

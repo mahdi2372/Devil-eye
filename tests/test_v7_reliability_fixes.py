@@ -402,6 +402,103 @@ class V7ReliabilityFixTests(unittest.TestCase):
         self.assertIn(r"c:\users\player\desktop\cheat_hook.dll", paths)
         self.assertNotIn(r"c:\windows\system32\git_redundant.dll", paths)
 
+    def test_de_staged_001_catches_staged_panel_exe_even_before_launch(self):
+        staged_ev = Evidence(
+            kind="artifact",
+            source="StagingSweep:Desktop",
+            collector="artifacts",
+            process_path=r"C:\Users\player\OneDrive\Desktop\FFH4X_Panel_VIP.exe",
+            hash_sha256="aa" * 32,
+            data={
+                "artifact": "staged_binary",
+                "path": r"C:\Users\player\OneDrive\Desktop\FFH4X_Panel_VIP.exe",
+                "name": "FFH4X_Panel_VIP.exe",
+                "ext": ".exe",
+                "signed": False,
+                "signature_status": "NotSigned",
+                "publisher": "",
+                "sha256": "aa" * 32,
+                "pe": {
+                    "is_pe": True,
+                    "packers": ["ConfuserEx"],
+                    "high_entropy_sections": [".text(7.5)"],
+                    "cheat_keywords": ["hd-player", "aimbot"],
+                    "auth_sdk_hits": ["keyauth_api"],
+                    "memory_rw_apis": ["OpenProcess", "WriteProcessMemory"],
+                    "injection_apis": [],
+                    "input_hook_apis": [],
+                },
+            },
+        )
+        policy = Policy()
+        snap = Normalizer().build([staged_ev], policy.protected_names)
+        inds, _ = DetectionEngine(policy).run(snap)
+        rids = {i.rule_id for i in inds}
+        self.assertIn("DE-STAGED-001", rids)
+        self.assertIn("DE-PE-002", rids)
+        self.assertIn("DE-AUTH-001", rids)
+
+    def test_dotnet8_singlefile_apphost_detection_without_clr_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "SingleFilePanel.exe"
+            pe_off = 0x80
+            opt_size = 0xF0
+            sec_off = pe_off + 24 + opt_size
+            payload = (
+                b"Microsoft.NETCore.App\x00System.Windows.Forms\x00"
+                b"\x00kernel32.dll\x00OpenProcess\x00WriteProcessMemory\x00"
+                b"aimbot\x00keyauth.win/api/1.2/\x00"
+            )
+            buf = bytearray(0x400 + len(payload) + 32)
+            buf[0:2] = b"MZ"
+            struct.pack_into("<I", buf, 0x3C, pe_off)
+            buf[pe_off : pe_off + 4] = b"PE\x00\x00"
+            struct.pack_into("<HHIIIHH", buf, pe_off + 4, 0x8664, 1, 1700000000, 0, 0, opt_size, 0x0022)
+            opt_off = pe_off + 24
+            struct.pack_into("<H", buf, opt_off, 0x20B)
+            struct.pack_into("<I", buf, opt_off + 108, 16)
+            # Deliberately CLR DataDirectory == (0, 0) just like .NET 8 single-file apphost
+            buf[sec_off : sec_off + 8] = b".text\x00\x00\x00"
+            struct.pack_into("<IIII", buf, sec_off + 8, len(payload), 0x1000, len(payload), 0x400)
+            buf[0x400 : 0x400 + len(payload)] = payload
+            p.write_bytes(bytes(buf))
+            info = inspect_pe(str(p), scan_strings=True)
+
+        self.assertTrue(info["is_dotnet"])
+        self.assertIn("OpenProcess", info["memory_rw_apis"])
+        self.assertIn("WriteProcessMemory", info["memory_rw_apis"])
+        self.assertIn("aimbot", info["cheat_keywords"])
+        self.assertIn("keyauth_domain", info["auth_sdk_hits"])
+
+    def test_onedrive_desktop_discovered_in_default_scan_roots(self):
+        from devils_eye.collectors.helpers import default_user_scan_roots
+
+        with tempfile.TemporaryDirectory() as td:
+            up = Path(td) / "User"
+            od_desk = up / "OneDrive" / "Desktop"
+            od_desk.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"USERPROFILE": str(up), "OneDrive": str(up / "OneDrive")}, clear=False):
+                roots = [str(p[0]).lower() for p in default_user_scan_roots(include_drives=False)]
+            self.assertIn(str(od_desk.resolve()).lower(), roots)
+
+    def test_signature_memo_avoids_duplicate_native_verification(self):
+        from devils_eye.collectors.helpers import _SIG_MEMO, verify_signatures_batch
+
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "sample.exe"
+            f.write_bytes(b"MZ" + b"\x00" * 128)
+            _SIG_MEMO.clear()
+            fake_rows = [{"path": str(f), "status": "NotSigned", "publisher": ""}]
+            with mock.patch("devils_eye.native.native_available", return_value=True), \
+                 mock.patch("devils_eye.native.verify_signatures_native", return_value=fake_rows) as m_nat:
+                res1, fb1 = verify_signatures_batch([str(f)])
+                res2, fb2 = verify_signatures_batch([str(f)])
+            self.assertEqual(fb1, 0)
+            self.assertEqual(fb2, 0)
+            self.assertFalse(res1[str(f).lower()]["chain_valid"])
+            self.assertFalse(res2[str(f).lower()]["chain_valid"])
+            self.assertEqual(m_nat.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

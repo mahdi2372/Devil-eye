@@ -24,7 +24,8 @@ WS_EX_LAYERED = 0x00080000
 PANEL_TITLE_RE = re.compile(
     r"(aimbot|headshot|ff\s*panel|panel\s*vip|xiter|ffh4x|chams|wallhack|"
     r"magic\s*bullet|anti[-_ ]?ban|emulator\s*bypass|dll\s*injector|esp\s*overlay|"
-    r"silent\s*aim|aimlock|aimfov|regedit\s*ff|spoofer\s*vip|free\s*fire\s*hack)",
+    r"silent\s*aim|aimlock|aimfov|regedit\s*ff|spoofer\s*vip|free\s*fire\s*hack|"
+    r"keyauth|bypass\s*uid|hwid\s*spoofer|cheat\s*menu|sensi\s*vip|panel\s*v\d)",
     re.I,
 )
 
@@ -63,7 +64,11 @@ class OverlayCollector(Collector):
             is_topmost = bool(exstyle & WS_EX_TOPMOST)
             is_trans_overlay = is_topmost and bool(exstyle & WS_EX_TRANSPARENT) and bool(exstyle & WS_EX_LAYERED)
             title_hit = bool(PANEL_TITLE_RE.search(title))
-            if not is_trans_overlay and not title_hit:
+            in_user_portable = bool(ppath) and not ppath.lower().startswith(
+                ("c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\")
+            )
+            topmost_portable = is_topmost and in_user_portable and bool(title.strip())
+            if not is_trans_overlay and not title_hit and not topmost_portable:
                 continue
             # Skip core Windows shell/DWM overlays unless title explicitly matches
             if not title_hit and ppath.lower().startswith("c:\\windows\\"):

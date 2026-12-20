@@ -2062,3 +2062,57 @@ def mitm_proxy_or_cert(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
                 "MitMRootCert", [ev.id], location="CertStore:CurrentUser\\Root", confidence=0.85,
             ))
     return out
+
+
+@rule(
+    "DE-STAGED-001", "Cheat or Free Fire panel binary staged in user directory",
+    "file_integrity", 7.5, 0.85,
+    what="An unsigned EXE/DLL on Desktop, Downloads, Temp, or user drives matches Free Fire panel/injector/bypass naming or combines obfuscation with cheat/KeyAuth/memory traits.",
+    where="User staging & disk sweep (Downloads, Desktop, OneDrive, Temp, custom drives).",
+    evidence="Staged binary inspection + Authenticode signature + PE traits.",
+    risk="High: catches ready-to-run Free Fire panels and cheat loaders staged on disk even before execution.",
+)
+def staged_panel_or_cheat_binary(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for art in snap.artifacts:
+        d = art.data
+        if d.get("artifact") != "staged_binary":
+            continue
+        if d.get("signed") is True:
+            continue
+        apath = d.get("path") or ""
+        if not apath or apath.lower() in seen or is_self_meipass(apath) or is_self_process(path=apath):
+            continue
+        aname = (d.get("name") or ntpath.basename(apath)).lower()
+        name_hit = bool(SUSPICIOUS_TOOL_NAME_RE.search(aname))
+        pe = d.get("pe") or {}
+        has_cheat_traits = bool(
+            pe.get("cheat_keywords")
+            or pe.get("auth_sdk_hits")
+            or (set(pe.get("memory_rw_apis") or []) & {"OpenProcess", "WriteProcessMemory", "NtWriteVirtualMemory"})
+        )
+        is_packed = bool(pe.get("packers") or pe.get("high_entropy_sections"))
+        if not (name_hit or (has_cheat_traits and is_packed)):
+            continue
+        seen.add(apath.lower())
+        reasons = []
+        if name_hit:
+            reasons.append("cheat/panel filename")
+        if is_packed:
+            reasons.append("packed/obfuscated")
+        if pe.get("cheat_keywords"):
+            reasons.append("keywords=" + ",".join((pe.get("cheat_keywords") or [])[:4]))
+        if pe.get("auth_sdk_hits"):
+            reasons.append("auth=" + ",".join((pe.get("auth_sdk_hits") or [])[:3]))
+        out.append(_mk(
+            f"Staged cheat/panel binary on disk: {d.get('name') or ntpath.basename(apath)}",
+            f"Unsigned binary '{apath}' flagged ({'; '.join(reasons)}).",
+            snap.find_process_by_path(apath) or apath,
+            [art.id] + _sig_evidence_ids(snap, apath),
+            location=apath,
+            confidence=0.9 if (name_hit and has_cheat_traits) else 0.82,
+            sha256=d.get("sha256") or "",
+            publisher=d.get("publisher") or "",
+        ))
+    return out

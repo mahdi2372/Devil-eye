@@ -17,8 +17,9 @@ from ..core.platform_info import is_windows, run_cmd, which
 from .base import Collector, PipelineContext
 
 EMULATOR_NAMES = {
-    "hd-player.exe", "dnplayer.exe", "memu.exe", "memuheadless.exe",
-    "nox.exe", "androidemulatoren.exe", "mumuplayer.exe",
+    "hd-player.exe", "hd-multiinstancemanager.exe", "dnplayer.exe", "dnconsole.exe",
+    "ldconsole.exe", "memu.exe", "memuheadless.exe", "nox.exe", "androidemulatoren.exe",
+    "mumuplayer.exe", "projecttitan.exe", "androidprocess.exe", "titanengine.exe",
 }
 SUSPICIOUS_ANDROID_PROCS = ("frida", "gameguardian", "magisk", "xposed", "lsposed", "cheat", "injector")
 

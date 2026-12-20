@@ -13,7 +13,8 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List, Optional
 
 from ..core.config import Policy
 from ..core.models import Evidence
@@ -40,19 +41,27 @@ class ThreatIntelService:
                 targets.setdefault(sha, path)
 
         out: List[Evidence] = []
-        for sha, path in list(targets.items())[:15]:
-            info = self._lookup(sha)
-            if info and info.get("malicious"):
-                ev = Evidence(
-                    kind="telemetry",
-                    source=f"ThreatIntel:{info.get('provider')}",
-                    collector="threat_intel",
-                    process_path=path,
-                    hash_sha256=sha,
-                    data={"component": "threat_intel_hit", "path": path, "sha256": sha, **info},
-                )
-                snapshot.defender.append(ev)
-                out.append(ev)
+        pairs = list(targets.items())[:15]
+        if not pairs:
+            return out
+
+        def _query_one(pair: tuple[str, str]):
+            sha, p = pair
+            return sha, p, self._lookup(sha)
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            for sha, path, info in pool.map(_query_one, pairs):
+                if info and info.get("malicious"):
+                    ev = Evidence(
+                        kind="telemetry",
+                        source=f"ThreatIntel:{info.get('provider')}",
+                        collector="threat_intel",
+                        process_path=path,
+                        hash_sha256=sha,
+                        data={"component": "threat_intel_hit", "path": path, "sha256": sha, **info},
+                    )
+                    snapshot.defender.append(ev)
+                    out.append(ev)
         return out
 
     def _lookup(self, sha256: str) -> Optional[Dict[str, Any]]:
@@ -74,7 +83,7 @@ class ThreatIntelService:
                 data=data,
                 headers={"User-Agent": "DevilsEye/0.6"},
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=3) as resp:
                 obj = json.loads(resp.read().decode("utf-8", "replace"))
             if obj.get("query_status") == "ok" and obj.get("data"):
                 item = obj["data"][0]
@@ -94,7 +103,7 @@ class ThreatIntelService:
                 f"https://www.virustotal.com/api/v3/files/{sha256}",
                 headers={"x-apikey": self.vt_key, "User-Agent": "DevilsEye/0.6"},
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=3) as resp:
                 obj = json.loads(resp.read().decode("utf-8", "replace"))
             stats = (((obj.get("data") or {}).get("attributes") or {}).get("last_analysis_stats") or {})
             mal = int(stats.get("malicious") or 0)

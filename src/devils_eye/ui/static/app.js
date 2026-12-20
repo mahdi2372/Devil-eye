@@ -137,6 +137,11 @@ async function pollScanStatus() {
     renderScanProgress(false);
     if (st.last_error) {
       toast("Scan failed: " + st.last_error);
+      if ($("#t-sub")) $("#t-sub").textContent = "Scan error: " + st.last_error;
+      if ($("#verdict-pill")) {
+        $("#verdict-pill").textContent = "ERROR";
+        $("#verdict-pill").className = "pill CRITICAL";
+      }
     } else {
       await refresh();
       toast("Scan complete.");

@@ -439,7 +439,17 @@ def inspect_pe(path: str, max_bytes: int = 16 * 1024 * 1024, scan_strings: bool 
         for packer_name, pat in DOTNET_PACKER_MARKERS:
             if packer_name not in packers and (pat.search(blob) or (tail and pat.search(tail))):
                 packers.append(packer_name)
-    if info["is_dotnet"]:
+    # Also scan .NET 6/7/8/9 single-file apphost bundles where CLR DataDir == 0
+    dotnet_runtime_hint = info["is_dotnet"] or bool(
+        re.search(
+            rb"(?:System\.Windows\.Forms|Microsoft\.NETCore\.App|Guna\.UI2|VAMemory|costura\.[a-z0-9_.-]+\.dll\.compressed)",
+            blob,
+            re.I,
+        )
+    )
+    if dotnet_runtime_hint:
+        if not info["is_dotnet"] and re.search(rb"Microsoft\.NETCore\.App|System\.Windows\.Forms", blob, re.I):
+            info["is_dotnet"] = True
         has_win32_mod = bool(re.search(rb"\x00(?:kernel32|ntdll|user32)(?:\.dll)?\x00", blob, re.I))
         dotnet_rw: List[str] = []
         dotnet_inj: List[str] = []
@@ -451,7 +461,7 @@ def inspect_pe(path: str, max_bytes: int = 16 * 1024 * 1024, scan_strings: bool 
         ):
             for fname in api_set:
                 needle = b"\x00" + fname.encode("ascii") + b"\x00"
-                if needle in blob or fname.encode("utf-16le") in blob:
+                if needle in blob or fname.encode("utf-16le") in blob or (tail and needle in tail):
                     target.append(fname)
         if has_win32_mod or (len(dotnet_rw) + len(dotnet_inj) + len(dotnet_inp)) >= 2:
             for fname in dotnet_rw:
@@ -474,7 +484,7 @@ def inspect_pe(path: str, max_bytes: int = 16 * 1024 * 1024, scan_strings: bool 
 
     # Keyword & Auth-SDK scan (single-pass combined regexes when unsigned/suspicious)
     if scan_strings:
-        sample = blob[: 8 * 1024 * 1024]
+        sample = blob[: 16 * 1024 * 1024]
         utf16_ascii = sample.replace(b"\x00", b"")
         tail_utf16 = tail.replace(b"\x00", b"") if tail else b""
         scan_bufs = (sample, utf16_ascii, tail, tail_utf16)
