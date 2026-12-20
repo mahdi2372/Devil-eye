@@ -478,8 +478,8 @@ class V7ReliabilityFixTests(unittest.TestCase):
             od_desk = up / "OneDrive" / "Desktop"
             od_desk.mkdir(parents=True)
             with mock.patch.dict(os.environ, {"USERPROFILE": str(up), "OneDrive": str(up / "OneDrive")}, clear=False):
-                roots = [str(p[0]).lower() for p in default_user_scan_roots(include_drives=False)]
-            self.assertIn(str(od_desk.resolve()).lower(), roots)
+                roots = [p[0].resolve() for p in default_user_scan_roots(include_drives=False)]
+            self.assertIn(od_desk.resolve(), roots)
 
     def test_signature_memo_avoids_duplicate_native_verification(self):
         from devils_eye.collectors.helpers import _SIG_MEMO, verify_signatures_batch
