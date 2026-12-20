@@ -1298,6 +1298,25 @@ static bool is_windows_system_or_driver_path(const wchar_t* wpath) {
             (i >= 4 && wcscmp(low + i - 4, L".sys") == 0));
 }
 
+typedef BOOL (WINAPI *PFN_CryptCATAdminAcquireContext2)(
+    HCATADMIN* phCatAdmin,
+    const GUID* pgSubsystem,
+    PCWSTR pwszHashAlgorithm,
+    PCCERT_STRONG_SIGN_PARA pStrongHashPolicy,
+    DWORD dwFlags
+);
+typedef BOOL (WINAPI *PFN_CryptCATAdminCalcHashFromFileHandle2)(
+    HCATADMIN hCatAdmin,
+    HANDLE hFile,
+    DWORD* pcbHash,
+    BYTE* pbHash,
+    DWORD dwFlags
+);
+
+static const GUID DE_DRIVER_ACTION_VERIFY = {
+    0xf750e6c3, 0x38ee, 0x11d1, {0x85, 0xe5, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}
+};
+
 DE_EXPORT int de_verify_signatures(
     const wchar_t* paths_nl,
     char* out_json,
@@ -1309,8 +1328,25 @@ DE_EXPORT int de_verify_signatures(
     out_json[2] = '\0';
 
     GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    HCATADMIN hCatAdmin = NULL;
-    CryptCATAdminAcquireContext(&hCatAdmin, NULL, 0);
+    HMODULE hWintrust = GetModuleHandleW(L"wintrust.dll");
+    if (!hWintrust) hWintrust = LoadLibraryW(L"wintrust.dll");
+    PFN_CryptCATAdminAcquireContext2 pfnAcquire2 = hWintrust
+        ? (PFN_CryptCATAdminAcquireContext2)GetProcAddress(hWintrust, "CryptCATAdminAcquireContext2")
+        : NULL;
+    PFN_CryptCATAdminCalcHashFromFileHandle2 pfnCalcHash2 = hWintrust
+        ? (PFN_CryptCATAdminCalcHashFromFileHandle2)GetProcAddress(hWintrust, "CryptCATAdminCalcHashFromFileHandle2")
+        : NULL;
+
+    struct CatCtx { HCATADMIN handle; bool sha256; } cats[3] = {
+        { NULL, true },
+        { NULL, true },
+        { NULL, false }
+    };
+    if (pfnAcquire2 && pfnCalcHash2) {
+        pfnAcquire2(&cats[0].handle, &DE_DRIVER_ACTION_VERIFY, L"SHA256", NULL, 0);
+        pfnAcquire2(&cats[1].handle, NULL, L"SHA256", NULL, 0);
+    }
+    CryptCATAdminAcquireContext(&cats[2].handle, NULL, 0);
 
     int pos = 1;
     int emitted = 0;
@@ -1360,14 +1396,24 @@ DE_EXPORT int de_verify_signatures(
 
                 if (st != ERROR_SUCCESS) {
                     status = trust_status_name(st);
-                    // Only probe Windows CatRoot catalogs for Windows OS / driver files
-                    if (st == (LONG)TRUST_E_NOSIGNATURE && hCatAdmin && is_windows_system_or_driver_path(wpath)) {
+                    // Probe Windows SHA-256 (driver + default subsystem) then legacy SHA-1 CatRoot catalogs
+                    if (st == (LONG)TRUST_E_NOSIGNATURE && is_windows_system_or_driver_path(wpath)) {
                         HANDLE hFile = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
                         if (hFile != INVALID_HANDLE_VALUE) {
-                            BYTE hash[64];
-                            DWORD hashLen = sizeof(hash);
-                            if (CryptCATAdminCalcHashFromFileHandle(hFile, &hashLen, hash, 0)) {
-                                HCATINFO hCat = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hash, hashLen, 0, NULL);
+                            for (int ciIdx = 0; ciIdx < 3 && strcmp(status, "Valid") != 0; ++ciIdx) {
+                                HCATADMIN hCatCur = cats[ciIdx].handle;
+                                if (!hCatCur) continue;
+                                BYTE hash[64];
+                                DWORD hashLen = sizeof(hash);
+                                LARGE_INTEGER zeroPos;
+                                zeroPos.QuadPart = 0;
+                                SetFilePointerEx(hFile, zeroPos, NULL, FILE_BEGIN);
+                                BOOL hashed = cats[ciIdx].sha256
+                                    ? pfnCalcHash2(hCatCur, hFile, &hashLen, hash, 0)
+                                    : CryptCATAdminCalcHashFromFileHandle(hFile, &hashLen, hash, 0);
+                                if (!hashed || hashLen == 0) continue;
+
+                                HCATINFO hCat = CryptCATAdminEnumCatalogFromHash(hCatCur, hash, hashLen, 0, NULL);
                                 if (hCat) {
                                     CATALOG_INFO ci;
                                     memset(&ci, 0, sizeof(ci));
@@ -1385,7 +1431,7 @@ DE_EXPORT int de_verify_signatures(
                                         wci.pcwszMemberTag = memberTag;
                                         wci.pbCalculatedFileHash = hash;
                                         wci.cbCalculatedFileHash = hashLen;
-                                        wci.hCatAdmin = hCatAdmin;
+                                        wci.hCatAdmin = hCatCur;
 
                                         WINTRUST_DATA cwtd;
                                         memset(&cwtd, 0, sizeof(cwtd));
@@ -1406,7 +1452,7 @@ DE_EXPORT int de_verify_signatures(
                                         cwtd.dwStateAction = WTD_STATEACTION_CLOSE;
                                         WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &cwtd);
                                     }
-                                    CryptCATAdminReleaseCatalogContext(hCatAdmin, hCat, 0);
+                                    CryptCATAdminReleaseCatalogContext(hCatCur, hCat, 0);
                                 }
                             }
                             CloseHandle(hFile);
@@ -1437,7 +1483,9 @@ DE_EXPORT int de_verify_signatures(
         p = nl + 1;
     }
 
-    if (hCatAdmin) CryptCATAdminReleaseContext(hCatAdmin, 0);
+    for (int ciIdx = 0; ciIdx < 3; ++ciIdx) {
+        if (cats[ciIdx].handle) CryptCATAdminReleaseContext(cats[ciIdx].handle, 0);
+    }
     out_json[pos++] = ']';
     out_json[pos] = '\0';
     return emitted;

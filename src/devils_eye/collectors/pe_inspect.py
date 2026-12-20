@@ -171,47 +171,113 @@ def match_hex_aob(blob: bytes, hex_pattern: str) -> bool:
     return bool(pat.search(blob))
 
 
-def _compile_combined(patterns: List[Tuple[str, re.Pattern[bytes]]]) -> Tuple[re.Pattern[bytes], Dict[str, str]]:
-    id_map: Dict[str, str] = {}
-    parts: List[bytes] = []
-    for idx, (label, pat) in enumerate(patterns):
-        gid = f"p{idx}"
-        id_map[gid] = label
-        parts.append(f"(?P<{gid}>".encode("ascii") + pat.pattern + b")")
-    return re.compile(b"|".join(parts), re.I), id_map
+def _build_prefilter(patterns: Sequence[Tuple[str, Tuple[bytes, ...], re.Pattern[bytes]]]):
+    out = []
+    for label, anchors, pat in patterns:
+        pairs = []
+        for anc in anchors:
+            a = anc.lower()
+            pairs.append((a, a.decode("latin1").encode("utf-16-le")))
+        out.append((label, tuple(pairs), pat))
+    return out
 
 
-_COMBINED_CHEAT_RE, _CHEAT_ID_MAP = _compile_combined(CHEAT_STRING_PATTERNS)
-_COMBINED_AUTH_RE, _AUTH_ID_MAP = _compile_combined(AUTH_SDK_PATTERNS)
+_CHEAT_ANCHORED = _build_prefilter([
+    ("libil2cpp", (b"libil2cpp",), re.compile(rb"libil2cpp")),
+    ("hd-player", (b"hd-player",), re.compile(rb"hd-player(?:\.exe)?")),
+    ("dnplayer", (b"dnplayer", b"ldplayer"), re.compile(rb"dnplayer(?:\.exe)?|ldplayer")),
+    ("smartgaga", (b"projecttitan", b"androidprocess", b"titanengine"), re.compile(rb"projecttitan(?:\.exe)?|androidprocess(?:\.exe)?|titanengine")),
+    ("freefire", (b"freefire", b"free fire", b"free\tfire", b"free  fire", b"com.dts.freefire"), re.compile(rb"free\s*fire|com\.dts\.freefire")),
+    ("aimbot", (b"aimbot", b"aimlock", b"silent", b"aim "), re.compile(rb"\baimbot\b|\baimlock\b|\bsilent\s*aim\b|\baim\s*neck\b|\baim\s*head\b")),
+    ("headshot", (b"headshot", b"headtrick"), re.compile(rb"\bheadshot\b|\bdrag\s*headshot\b|\bheadtrick\b")),
+    ("aimfov", (b"aimfov", b"aim fov", b"fov"), re.compile(rb"\baim\s*fov\b|\baimfov\b|\bfov\s*circle\b")),
+    ("norecoil", (b"recoil",), re.compile(rb"\bno\s*recoil\b|\bnorecoil\b|\bzero\s*recoil\b")),
+    ("chams", (b"chams", b"antenna"), re.compile(rb"\bchams\b|\bantenna\s*head\b")),
+    ("wallhack", (b"wallhack", b"esp "), re.compile(rb"\bwallhack\b|\besp\s*(?:box|line|skeleton|name)\b")),
+    ("magic_bullet", (b"magic",), re.compile(rb"magic\s*bullet")),
+    ("aob_scan", (b"aob",), re.compile(rb"\baob\s*scan\b|\baobscan\b|\baob\s*replace\b")),
+    ("antiban", (b"antiban", b"anti-ban", b"anti_ban", b"anti ban", b"bypass", b"stream mode"), re.compile(rb"\banti[-_ ]?ban\b|\buid\s*bypass\b|\bemulator\s*bypass\b|\bstream\s*mode\b|\bobs\s*bypass\b")),
+    ("ff_panel", (b"ff panel", b"panel vip", b"xiter", b"ffh4x", b"regedit ff"), re.compile(rb"\bff\s*panel\b|\bpanel\s*vip\b|\bxiter\b|\bffh4x\b|\bregedit\s*ff\b")),
+    ("speedhack", (b"speedhack", b"speed hack", b"fake lag", b"fast reload"), re.compile(rb"\bspeed\s*hack\b|\bspeedhack\b|\bfake\s*lag\b|\bfast\s*reload\b")),
+    ("memory_lib", (b"vamemory", b"swed32", b"swed64", b"memory.dll", b"memlib", b"costura.memory"), re.compile(rb"\b(?:vamemory|swed32|swed64|memory\.dll|memlib)\b|costura\.memory")),
+    ("imgui", (b"imgui.ini", b"dear imgui"), re.compile(rb"imgui\.ini|dear imgui")),
+])
+
+_AUTH_ANCHORED = _build_prefilter([
+    ("keyauth_domain", (b"keyauth.",), re.compile(rb"keyauth\.(win|cc|uk|com|org|net)")),
+    ("keyauth_api", (b"keyauth",), re.compile(rb"keyauthapp|keyauth\.win|keyauth\.api|keyauth::api|keyauth_wrapper|api/1\.[0-9]/[^\r\n]{0,80}keyauth")),
+    ("keyauth_symbol", (b"keyauth",), re.compile(rb"\bkeyauth\b")),
+    ("authgg", (b"auth.gg", b"authgg"), re.compile(rb"\bauth\.gg\b|api\.auth\.gg|\bauthgg\b")),
+    ("cheat_auth_sdk", (b"sentinelauth", b"skidauth", b"cryptauth", b"hyperauth", b"lockauth"), re.compile(rb"\b(sentinelauth|skidauth|cryptauth|hyperauth|lockauth)\b")),
+])
+
+_DOTNET_PACKER_ANCHORED = _build_prefilter([
+    ("ConfuserEx", (b"confusedbyattribute", b"confuserex"), re.compile(rb"confusedbyattribute|confuserex")),
+    (".NET Reactor", (b"netreactor", b"reactor"), re.compile(rb"netreactor|__staticarrayinittypesize[^\r\n]{0,40}reactor")),
+    ("SmartAssembly", (b"smartassembly",), re.compile(rb"powered by smartassembly")),
+    ("Costura.Fody", (b"costura.",), re.compile(rb"costura\.[a-z0-9_.-]+\.(dll|exe)\.compressed")),
+    ("PyArmor", (b"__pyarmor__", b"pyarmor_runtime"), re.compile(rb"__pyarmor__|pyarmor_runtime")),
+])
 
 
-def _scan_combined(buffers: Sequence[bytes], combined_re: re.Pattern[bytes], id_map: Dict[str, str]) -> List[str]:
-    found_set = set()
-    for buf in buffers:
-        if not buf:
-            continue
-        for m in combined_re.finditer(buf):
-            g = m.lastgroup
-            if g:
-                found_set.add(id_map[g])
-    return [lbl for lbl in id_map.values() if lbl in found_set]
+def _find_window(buf: bytes, anc: bytes, pat: re.Pattern[bytes], u16: bool = False) -> bool:
+    idx = buf.find(anc)
+    if idx < 0:
+        return False
+    pad_before = 240 if u16 else 128
+    pad_after = 192 if u16 else 96
+    tries = 0
+    while idx >= 0:
+        lo = 0 if idx < pad_before else idx - pad_before
+        chunk = buf[lo : idx + len(anc) + pad_after]
+        if u16:
+            chunk = chunk.replace(b"\x00", b"")
+        if pat.search(chunk):
+            return True
+        tries += 1
+        if tries >= 48:
+            return bool(pat.search(buf.replace(b"\x00", b"") if u16 else buf))
+        idx = buf.find(anc, idx + 1)
+    return False
 
 
-def match_custom_signatures(sample: bytes, utf16_ascii: bytes, tail: bytes = b"") -> List[Dict[str, Any]]:
+def _match_anchored(s_low: bytes, t_low: bytes, defs) -> List[str]:
+    hits: List[str] = []
+    for label, anc_pairs, pat in defs:
+        matched = False
+        for a, au in anc_pairs:
+            if _find_window(s_low, a, pat, u16=False) or _find_window(s_low, au, pat, u16=True):
+                matched = True
+                break
+            if t_low and (_find_window(t_low, a, pat, u16=False) or _find_window(t_low, au, pat, u16=True)):
+                matched = True
+                break
+        if matched:
+            hits.append(label)
+    return hits
+
+
+def match_custom_signatures(
+    sample_low: bytes,
+    tail_low: bytes = b"",
+    raw_sample: bytes = b"",
+    raw_tail: bytes = b"",
+) -> List[Dict[str, Any]]:
     rules = load_custom_signatures()
     if not rules:
         return []
+    aob_s = raw_sample or sample_low
+    aob_t = raw_tail or tail_low
     hits: List[Dict[str, Any]] = []
-    tail_u16 = tail.replace(b"\x00", b"") if tail else b""
     for rule in rules:
         matched: List[str] = []
         for s in rule.get("strings") or []:
-            sb = s.encode("utf-8", "ignore")
-            pat = re.compile(re.escape(sb), re.I)
-            if pat.search(sample) or pat.search(utf16_ascii) or (tail and (pat.search(tail) or pat.search(tail_u16))):
+            sb = s.lower().encode("utf-8", "ignore")
+            su = s.lower().encode("utf-16-le", "ignore")
+            if sb in sample_low or su in sample_low or (tail_low and (sb in tail_low or su in tail_low)):
                 matched.append(s)
         for hx in rule.get("hex_patterns") or []:
-            if match_hex_aob(sample, hx) or (tail and match_hex_aob(tail, hx)):
+            if match_hex_aob(aob_s, hx) or (aob_t and match_hex_aob(aob_t, hx)):
                 matched.append(f"hex:{hx[:24]}")
         min_m = max(1, int(rule.get("min_matches") or 1))
         if len(matched) >= min_m:
@@ -228,9 +294,8 @@ def match_custom_signatures(sample: bytes, utf16_ascii: bytes, tail: bytes = b""
 def _shannon_entropy(data: bytes) -> float:
     if not data:
         return 0.0
-    # 512 KB sample measures packed/obfuscated section entropy accurately at >50x speed
-    if len(data) > 512 * 1024:
-        data = data[: 512 * 1024]
+    if len(data) > 128 * 1024:
+        data = data[: 128 * 1024]
     counts = Counter(data)
     total = len(data)
     return -sum((c / total) * math.log2(c / total) for c in counts.values())
@@ -277,7 +342,7 @@ def _extract_version_strings(blob: bytes) -> Dict[str, str]:
     return out
 
 
-def inspect_pe(path: str, max_bytes: int = 16 * 1024 * 1024, scan_strings: bool = True) -> Dict[str, Any]:
+def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool = True) -> Dict[str, Any]:
     """Parse PE headers, sections, entropy, imports, packers, auth SDKs, and cheat keywords."""
     info: Dict[str, Any] = {
         "is_pe": False,
@@ -434,23 +499,38 @@ def inspect_pe(path: str, max_bytes: int = 16 * 1024 * 1024, scan_strings: bool 
     info["input_hook_apis"] = inp
     info["kernel_apis"] = krn
 
-    # .NET metadata markers & P/Invoke API extraction (C# panels rarely use native IAT)
-    if info["is_dotnet"] or scan_strings:
-        for packer_name, pat in DOTNET_PACKER_MARKERS:
-            if packer_name not in packers and (pat.search(blob) or (tail and pat.search(tail))):
-                packers.append(packer_name)
-    # Also scan .NET 6/7/8/9 single-file apphost bundles where CLR DataDir == 0
-    dotnet_runtime_hint = info["is_dotnet"] or bool(
-        re.search(
-            rb"(?:System\.Windows\.Forms|Microsoft\.NETCore\.App|Guna\.UI2|VAMemory|costura\.[a-z0-9_.-]+\.dll\.compressed)",
-            blob,
-            re.I,
+    # Also check .NET 6/7/8/9 single-file apphost bundles only on CLR / scan_strings binaries
+    dotnet_runtime_hint = info["is_dotnet"]
+    if not dotnet_runtime_hint and scan_strings:
+        dotnet_runtime_hint = (
+            b"Microsoft.NETCore.App" in blob
+            or b"System.Windows.Forms" in blob
+            or b"Guna.UI2" in blob
+            or b"VAMemory" in blob
+            or b"costura." in blob
+            or (tail and b"Microsoft.NETCore.App" in tail)
         )
-    )
-    if dotnet_runtime_hint:
-        if not info["is_dotnet"] and re.search(rb"Microsoft\.NETCore\.App|System\.Windows\.Forms", blob, re.I):
+        if dotnet_runtime_hint and (b"Microsoft.NETCore.App" in blob or b"System.Windows.Forms" in blob):
             info["is_dotnet"] = True
-        has_win32_mod = bool(re.search(rb"\x00(?:kernel32|ntdll|user32)(?:\.dll)?\x00", blob, re.I))
+
+    s_low = b""
+    t_low = b""
+    if info["is_dotnet"] or scan_strings:
+        scan_win = 10 * 1024 * 1024 if info["is_dotnet"] else 4 * 1024 * 1024
+        s_low = blob[:scan_win].lower()
+        t_low = tail.lower() if tail else b""
+        for packer_name in _match_anchored(s_low, t_low, _DOTNET_PACKER_ANCHORED):
+            if packer_name not in packers:
+                packers.append(packer_name)
+
+    if dotnet_runtime_hint:
+        has_win32_mod = any(
+            m in s_low for m in (
+                b"\x00kernel32\x00", b"\x00kernel32.dll\x00",
+                b"\x00ntdll\x00", b"\x00ntdll.dll\x00",
+                b"\x00user32\x00", b"\x00user32.dll\x00",
+            )
+        )
         dotnet_rw: List[str] = []
         dotnet_inj: List[str] = []
         dotnet_inp: List[str] = []
@@ -460,8 +540,10 @@ def inspect_pe(path: str, max_bytes: int = 16 * 1024 * 1024, scan_strings: bool 
             (INPUT_HOOK_APIS, dotnet_inp),
         ):
             for fname in api_set:
-                needle = b"\x00" + fname.encode("ascii") + b"\x00"
-                if needle in blob or fname.encode("utf-16le") in blob or (tail and needle in tail):
+                f_low = fname.lower()
+                needle = b"\x00" + f_low.encode("ascii") + b"\x00"
+                u16_needle = f_low.encode("utf-16-le")
+                if needle in s_low or u16_needle in s_low or (t_low and needle in t_low):
                     target.append(fname)
         if has_win32_mod or (len(dotnet_rw) + len(dotnet_inj) + len(dotnet_inp)) >= 2:
             for fname in dotnet_rw:
@@ -482,18 +564,15 @@ def inspect_pe(path: str, max_bytes: int = 16 * 1024 * 1024, scan_strings: bool 
     if orig and actual and orig != actual and orig in KNOWN_MASQUERADE_ORIGINALS:
         info["masquerade_original"] = ver.get("OriginalFilename", "")
 
-    # Keyword & Auth-SDK scan (single-pass combined regexes when unsigned/suspicious)
+    # Keyword & Auth-SDK scan (literal prefiltered memmem — skips regexes unless triggered)
     if scan_strings:
-        sample = blob[: 16 * 1024 * 1024]
-        utf16_ascii = sample.replace(b"\x00", b"")
-        tail_utf16 = tail.replace(b"\x00", b"") if tail else b""
-        scan_bufs = (sample, utf16_ascii, tail, tail_utf16)
-        info["cheat_keywords"] = _scan_combined(scan_bufs, _COMBINED_CHEAT_RE, _CHEAT_ID_MAP)
+        info["cheat_keywords"] = _match_anchored(s_low, t_low, _CHEAT_ANCHORED)
 
-        auth_hits = _scan_combined(scan_bufs, _COMBINED_AUTH_RE, _AUTH_ID_MAP)
+        auth_hits = _match_anchored(s_low, t_low, _AUTH_ANCHORED)
         if ntpath.basename(path).lower().startswith("keyauth") and "keyauth_dll" not in auth_hits:
             auth_hits.append("keyauth_dll")
         info["auth_sdk_hits"] = auth_hits
-        info["custom_sig_hits"] = match_custom_signatures(sample, utf16_ascii, tail)
+        scan_win_raw = 10 * 1024 * 1024 if info["is_dotnet"] else 4 * 1024 * 1024
+        info["custom_sig_hits"] = match_custom_signatures(s_low, t_low, blob[:scan_win_raw], tail)
 
     return info
