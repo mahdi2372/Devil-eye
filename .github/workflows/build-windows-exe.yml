@@ -75,7 +75,7 @@ jobs:
           }
           $env:DEVILSEYE_HOME = "$env:RUNNER_TEMP\de_smoke"
           New-Item -ItemType Directory -Force -Path $env:DEVILSEYE_HOME | Out-Null
-          .\dist\DevilsEye.exe scan --tournament-secret CI-KEY
+          .\dist\DevilsEye.exe scan --verbose --tournament-secret CI-KEY
           $rep = Get-ChildItem "$env:DEVILSEYE_HOME\reports\report-*.json" | Select-Object -First 1
           .\dist\DevilsEye.exe verify-report $rep.FullName --tournament-secret CI-KEY
           .\dist\DevilsEye.exe verify-db

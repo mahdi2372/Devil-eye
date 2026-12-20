@@ -8,7 +8,9 @@ session database. ``--host 0.0.0.0`` exists for sandboxed previews/CI.
 from __future__ import annotations
 
 import json
+import logging
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
@@ -19,6 +21,7 @@ from ..core.config import Policy, find_bundled
 from ..pipeline.orchestrator import Orchestrator
 
 UI_DIR = find_bundled("devils_eye", "ui", "static") or (Path(__file__).resolve().parents[1] / "ui" / "static")
+log = logging.getLogger("devils_eye.api")
 
 
 class DashboardState:
@@ -26,6 +29,9 @@ class DashboardState:
         self.orchestrator = orchestrator
         self.sessions = list(sessions or [])
         self.running = False
+        self.running_mode = ""
+        self.started_at = None
+        self.last_error = ""
         self.lock = threading.Lock()
 
     @property
@@ -38,6 +44,9 @@ class DashboardState:
             if self.running:
                 return None
             self.running = True
+            self.running_mode = mode
+            self.started_at = time.time()
+            self.last_error = ""
         try:
             if adb_check is not None:
                 self.orchestrator.policy.raw["adb_check"] = bool(adb_check)
@@ -48,8 +57,15 @@ class DashboardState:
             session = self.orchestrator.run(mode=mode)
             self.sessions.append(session)
             return session
+        except Exception as exc:
+            with self.lock:
+                self.last_error = str(exc) or exc.__class__.__name__
+            log.exception("dashboard %s scan failed", mode)
+            return None
         finally:
-            self.running = False
+            with self.lock:
+                self.running = False
+                self.running_mode = ""
 
 
 def make_handler(state: DashboardState):
@@ -93,11 +109,15 @@ def make_handler(state: DashboardState):
             scan_id = (qs.get("scan_id") or ([state.latest.scan_id] if state.latest else [""]))[0]
             try:
                 if p == "/api/status":
-                    return self._json({
-                        "running": state.running,
-                        "scan_count": len(state.sessions),
-                        "latest": state.latest.to_dict() if state.latest else None,
-                    })
+                    with state.lock:
+                        return self._json({
+                            "running": state.running,
+                            "running_mode": state.running_mode,
+                            "started_at": state.started_at,
+                            "last_error": state.last_error,
+                            "scan_count": len(state.sessions),
+                            "latest": state.latest.to_dict() if state.latest else None,
+                        })
                 if p == "/api/verdict":
                     return self._json(state.latest.verdict.to_dict() if state.latest and state.latest.verdict else {})
                 if p == "/api/indicators":
@@ -213,12 +233,13 @@ def make_handler(state: DashboardState):
                 adb_check = payload.get("adb_check")
                 threat_intel = payload.get("threat_intel")
                 etw = payload.get("etw")
-                if state.running:
-                    return self._json({"error": "scan already running"}, 409)
-                thread = threading.Thread(
-                    target=state.run_scan, args=(mode, adb_check, threat_intel, etw), daemon=True
-                )
-                thread.start()
+                with state.lock:
+                    if state.running:
+                        return self._json({"error": "scan already running"}, 409)
+                    thread = threading.Thread(
+                        target=state.run_scan, args=(mode, adb_check, threat_intel, etw), daemon=True
+                    )
+                    thread.start()
                 return self._json({"started": True, "mode": mode})
             return self._json({"error": "unknown endpoint"}, 404)
 

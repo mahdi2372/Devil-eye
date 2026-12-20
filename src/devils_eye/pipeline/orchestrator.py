@@ -124,7 +124,9 @@ class Orchestrator:
             collectors = all_collectors()
         evidences = []
         for collector in collectors:
+            t_col = time.monotonic()
             result = run_collector(collector, ctx)
+            log.debug("collector %-20s %.2fs (%d evidences)", collector.name, time.monotonic() - t_col, len(result.evidences))
             session.availability.extend(result.availability)
             for err in result.errors:
                 session.limitations.append(

@@ -81,22 +81,25 @@ class ProcessCollector(Collector):
         except ImportError:
             return None
         out = []
-        for proc in psutil.process_iter(
-            ["pid", "ppid", "name", "exe", "cmdline", "username", "create_time", "sessionid"]
-        ):
-            try:
-                info = proc.info
-                cmdline = " ".join(info.get("cmdline") or [])
-                out.append(
-                    {
-                        "pid": info["pid"], "ppid": info["ppid"], "name": info["name"],
-                        "path": info.get("exe") or "", "cmdline": cmdline,
-                        "user": info.get("username") or "", "session": info.get("sessionid"),
-                        "created": info.get("create_time"), "integrity_level": "",
-                    }
-                )
-            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-                continue
+        try:
+            for proc in psutil.process_iter(
+                ["pid", "ppid", "name", "exe", "cmdline", "username", "create_time"]
+            ):
+                try:
+                    info = proc.info
+                    cmdline = " ".join(info.get("cmdline") or [])
+                    out.append(
+                        {
+                            "pid": info["pid"], "ppid": info["ppid"], "name": info["name"],
+                            "path": info.get("exe") or "", "cmdline": cmdline,
+                            "user": info.get("username") or "", "session": None,
+                            "created": info.get("create_time"), "integrity_level": "",
+                        }
+                    )
+                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    continue
+        except Exception:
+            return None
         return out
 
     def _via_powershell(self) -> Optional[List[dict]]:

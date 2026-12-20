@@ -551,27 +551,41 @@ def suspicious_pe_capabilities(snap: HostSnapshot, policy: Policy) -> List[Indic
         if signed is True or not ev_ids:
             continue
         mem_rw = set(pe.get("memory_rw_apis") or [])
-        inj = pe.get("injection_apis") or []
+        inj = set(pe.get("injection_apis") or [])
         inp = pe.get("input_hook_apis") or []
         kw = pe.get("cheat_keywords") or []
         masq = pe.get("masquerade_original") or ""
 
-        has_write = bool(mem_rw & {"WriteProcessMemory", "NtWriteVirtualMemory", "VirtualAllocEx"})
+        cross_proc = bool(mem_rw & {"OpenProcess", "NtOpenProcess", "WriteProcessMemory", "NtWriteVirtualMemory"})
+        has_write = bool(mem_rw & {"WriteProcessMemory", "NtWriteVirtualMemory"}) or (
+            "VirtualAllocEx" in mem_rw and bool(mem_rw & {"OpenProcess", "NtOpenProcess"})
+        )
         has_rw_input = bool(mem_rw & {"ReadProcessMemory", "NtReadVirtualMemory", "OpenProcess"}) and bool(inp)
+        # Benign Go/CLR/GUI binaries often import SetThreadContext/QueueUserAPC/VirtualAllocEx
+        # for internal runtime/heap/GC use; require OpenProcess/WriteProcessMemory or keywords.
+        remote_inj = inj & {"CreateRemoteThread", "CreateRemoteThreadEx", "NtCreateThreadEx", "RtlCreateUserThread"}
+        eff_inj = (
+            sorted(inj)
+            if (
+                (remote_inj and (cross_proc or "VirtualAllocEx" in mem_rw or kw or masq))
+                or (inj and (cross_proc or kw or masq))
+            )
+            else []
+        )
         signals = []
         if masq:
             signals.append(f"masquerades OriginalFilename='{masq}'")
         if kw:
             signals.append("keywords=" + ",".join(kw[:5]))
-        if inj:
-            signals.append("injection_apis=" + ",".join(inj[:4]))
+        if eff_inj:
+            signals.append("injection_apis=" + ",".join(eff_inj[:4]))
         if has_write or has_rw_input:
             signals.append("memory_apis=" + ",".join(sorted(mem_rw)[:4]))
         if not signals:
             continue
 
-        conf = 0.9 if (masq or len(kw) >= 2 or (kw and (has_write or inj))) else 0.8 if (kw or inj) else 0.72
-        sev = 8.5 if (masq or (kw and (has_write or inj))) else 7.5
+        conf = 0.9 if (masq or len(kw) >= 2 or (kw and (has_write or eff_inj))) else 0.8 if (kw or eff_inj) else 0.72
+        sev = 8.5 if (masq or (kw and (has_write or eff_inj))) else 7.5
         ind = _mk(
             f"Suspicious panel/cheat PE traits: {ntpath.basename(path)}",
             f"'{path}' — {'; '.join(signals)}.",

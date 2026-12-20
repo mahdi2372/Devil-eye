@@ -58,8 +58,6 @@ INJECTION_APIS = {
     "RtlCreateUserThread",
     "QueueUserAPC",
     "SetThreadContext",
-    "SetWindowsHookExA",
-    "SetWindowsHookExW",
 }
 
 INPUT_HOOK_APIS = {
@@ -67,6 +65,8 @@ INPUT_HOOK_APIS = {
     "mouse_event",
     "SendInput",
     "keybd_event",
+    "SetWindowsHookExA",
+    "SetWindowsHookExW",
 }
 
 KERNEL_DANGEROUS_APIS = {

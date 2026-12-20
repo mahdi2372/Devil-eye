@@ -8,9 +8,9 @@ from .base import Collector, PipelineContext
 from .helpers import powershell_json
 
 QUERIES = [
-    ("filter", "Get-CimInstance __EventFilter -Namespace root/subscription"),
-    ("consumer", "Get-CimInstance __EventConsumer -Namespace root/subscription"),
-    ("binding", "Get-CimInstance __FilterToConsumerBinding -Namespace root/subscription"),
+    ("filter", "Get-CimInstance __EventFilter -Namespace root/subscription | Select-Object Name,Query"),
+    ("consumer", "Get-CimInstance __EventConsumer -Namespace root/subscription | Select-Object Name,@{N='ConsumerType';E={$_.CimClass.CimClassName}},ScriptText,CommandLineTemplate"),
+    ("binding", "Get-CimInstance __FilterToConsumerBinding -Namespace root/subscription | Select-Object @{N='Filter';E={[string]$_.Filter}},@{N='Consumer';E={[string]$_.Consumer}}"),
 ]
 
 
@@ -42,7 +42,7 @@ class WmiSubscriptionCollector(Collector):
                 elif kind == "consumer":
                     data.update(
                         name=row.get("Name") or "",
-                        consumer_type=(row.get("CimClass") or {}).get("CimClassName") or "",
+                        consumer_type=row.get("ConsumerType") or (row.get("CimClass") or {}).get("CimClassName") or "",
                         command=row.get("ScriptText") or row.get("CommandLineTemplate") or "",
                     )
                 else:

@@ -15,9 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from devils_eye.collectors import helpers as col_helpers  # noqa: E402
+from devils_eye.collectors.base import PipelineContext  # noqa: E402
 from devils_eye.collectors.helpers import collect_user_binaries, powershell_json  # noqa: E402
 from devils_eye.collectors.pe_inspect import inspect_pe  # noqa: E402
+from devils_eye.collectors.processes import ProcessCollector  # noqa: E402
 from devils_eye.collectors.services import ServiceCollector  # noqa: E402
+from devils_eye.collectors import wmi_persist  # noqa: E402
 from devils_eye.core.config import DEFAULT_POLICY, Policy  # noqa: E402
 from devils_eye.core.models import Evidence  # noqa: E402
 from devils_eye.core.platform_info import CmdResult, run_cmd  # noqa: E402
@@ -70,6 +73,30 @@ class V7ReliabilityFixTests(unittest.TestCase):
             self.assertEqual(powershell_json("Get-CimInstance __FilterToConsumerBinding"), [])
         with mock.patch.object(col_helpers, "run_cmd", return_value=CmdResult(1, "", "err")):
             self.assertIsNone(powershell_json("Get-CimInstance __FilterToConsumerBinding"))
+
+    def test_signature_batch_normalizes_status_for_all_callers(self):
+        rows = [
+            {"Path": r"C:\Apps\good.exe", "Status": "Valid", "Publisher": "Vendor"},
+            {"Path": r"C:\Apps\missing-sig.exe", "Status": "NotSigned", "Publisher": ""},
+        ]
+        with mock.patch("devils_eye.native.native_available", return_value=False), mock.patch.object(
+            col_helpers, "powershell_json", return_value=rows
+        ):
+            result, failed = col_helpers.verify_signatures_batch([r"C:\Apps\good.exe", r"C:\Apps\missing-sig.exe"])
+
+        self.assertEqual(failed, 0)
+        self.assertIs(result[r"c:\apps\good.exe"]["chain_valid"], True)
+        self.assertEqual(result[r"c:\apps\good.exe"]["status"], "Valid")
+        self.assertIs(result[r"c:\apps\missing-sig.exe"]["chain_valid"], False)
+
+    def test_signature_unavailable_is_not_treated_as_unsigned(self):
+        with mock.patch("devils_eye.native.native_available", return_value=False), mock.patch.object(
+            col_helpers, "powershell_json", return_value=None
+        ):
+            result, failed = col_helpers.verify_signatures_batch([r"C:\Apps\unknown.exe"])
+
+        self.assertEqual(failed, 1)
+        self.assertNotIn(r"c:\apps\unknown.exe", result)
 
     def test_sig_bool_semantics(self):
         self.assertIs(Normalizer._sig_bool("Valid"), True)
@@ -195,6 +222,96 @@ class V7ReliabilityFixTests(unittest.TestCase):
         for expected in ("projecttitan.exe", "androidprocess.exe", "hd-player.exe", "dnplayer.exe"):
             self.assertIn(expected, default_names)
             self.assertIn(expected, file_names)
+
+    def test_psutil_process_iter_rejects_invalid_sessionid_regression(self):
+        allowed = {"pid", "ppid", "name", "exe", "cmdline", "username", "create_time"}
+
+        class FakeProc:
+            info = {
+                "pid": 4242, "ppid": 100, "name": "panel.exe",
+                "exe": r"C:\Temp\panel.exe", "cmdline": ["panel.exe"],
+                "username": "user", "create_time": 1700000000.0,
+            }
+
+        class FakePsutil:
+            NoSuchProcess = ProcessLookupError
+            AccessDenied = PermissionError
+
+            @staticmethod
+            def process_iter(attrs=None):
+                for a in attrs or []:
+                    if a not in allowed:
+                        raise ValueError(f"invalid attr name {a!r}")
+                return [FakeProc()]
+
+        with mock.patch.dict(sys.modules, {"psutil": FakePsutil}):
+            rows = ProcessCollector()._via_psutil()
+        self.assertIsNotNone(rows)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pid"], 4242)
+
+    def test_pe_rule_skips_benign_installer_and_go_runtime_catches_real_panel(self):
+        go_runtime = Evidence(
+            kind="signature", source="WinVerifyTrust/Authenticode", collector="signatures",
+            process_path=r"C:\ProgramData\GitHub\primer\primer.exe",
+            data={
+                "path": r"C:\ProgramData\GitHub\primer\primer.exe",
+                "status": "NotSigned", "chain_valid": False,
+                "pe": {
+                    "is_pe": True, "memory_rw_apis": ["VirtualAllocEx"],
+                    "injection_apis": ["SetThreadContext"],
+                    "input_hook_apis": [], "cheat_keywords": [], "masquerade_original": "",
+                },
+            },
+        )
+        inno_installer = Evidence(
+            kind="signature", source="WinVerifyTrust/Authenticode", collector="signatures",
+            process_path=r"C:\rtools45\unins000.exe",
+            data={
+                "path": r"C:\rtools45\unins000.exe",
+                "status": "NotSigned", "chain_valid": False,
+                "pe": {
+                    "is_pe": True, "memory_rw_apis": [],
+                    "injection_apis": [],
+                    "input_hook_apis": ["SetWindowsHookExW"],
+                    "cheat_keywords": [], "masquerade_original": "",
+                },
+            },
+        )
+        real_panel = Evidence(
+            kind="signature", source="WinVerifyTrust/Authenticode", collector="signatures",
+            process_path=r"C:\Users\player\Desktop\panel.exe",
+            data={
+                "path": r"C:\Users\player\Desktop\panel.exe",
+                "status": "NotSigned", "chain_valid": False,
+                "pe": {
+                    "is_pe": True,
+                    "memory_rw_apis": ["OpenProcess", "WriteProcessMemory"],
+                    "injection_apis": ["CreateRemoteThread"],
+                    "input_hook_apis": [], "cheat_keywords": [], "masquerade_original": "",
+                },
+            },
+        )
+        policy = Policy()
+        snap = Normalizer().build([go_runtime, inno_installer, real_panel], policy.protected_names)
+        inds, _ = DetectionEngine(policy).run(snap)
+        pe2 = [i for i in inds if i.rule_id == "DE-PE-002"]
+        self.assertEqual(len(pe2), 1)
+        self.assertIn("panel.exe", pe2[0].location)
+
+    def test_wmi_persistence_flat_consumer_and_binding(self):
+        responses = [
+            [{"Name": "Filt", "Query": "SELECT * FROM Win32_ProcessStartTrace"}],
+            [{"Name": "Cons", "ConsumerType": "CommandLineEventConsumer", "CommandLineTemplate": r"C:\Temp\x.exe"}],
+            [{"Filter": r'__EventFilter.Name="Filt"', "Consumer": r'CommandLineEventConsumer.Name="Cons"'}],
+        ]
+        with mock.patch.object(wmi_persist, "is_windows", return_value=True), \
+             mock.patch.object(wmi_persist, "powershell_json", side_effect=responses):
+            ctx = PipelineContext(policy=Policy(), mode="scan", workspace=Path("."))
+            res = wmi_persist.WmiSubscriptionCollector().collect(ctx)
+        self.assertEqual(res.errors, [])
+        self.assertEqual(len(res.evidences), 3)
+        self.assertEqual(res.evidences[1].data["consumer_type"], "CommandLineEventConsumer")
 
 
 if __name__ == "__main__":
