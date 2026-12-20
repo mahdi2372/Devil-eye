@@ -30,7 +30,7 @@ def main() -> int:
     if cl:
         cmd = [
             cl, "/nologo", "/O2", "/LD", "/MT", "/EHsc",
-            str(SRC_CPP), f"/Fe:{OUT_DLL}", "advapi32.lib", "psapi.lib",
+            str(SRC_CPP), f"/Fe:{OUT_DLL}", "advapi32.lib", "psapi.lib", "wintrust.lib", "crypt32.lib",
         ]
         print("Compiling DevilsEyeNative.dll via MSVC cl.exe...")
         rc = subprocess.call(cmd, cwd=str(OUT_DIR))
@@ -42,7 +42,7 @@ def main() -> int:
     if gpp:
         cmd = [
             gpp, "-O2", "-shared", "-static", "-o", str(OUT_DLL),
-            str(SRC_CPP), "-ladvapi32", "-lpsapi",
+            str(SRC_CPP), "-ladvapi32", "-lpsapi", "-lwintrust", "-lcrypt32",
         ]
         print("Compiling DevilsEyeNative.dll via g++...")
         rc = subprocess.call(cmd, cwd=str(ROOT))

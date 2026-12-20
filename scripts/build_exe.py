@@ -57,6 +57,9 @@ def build(onefile: bool = False, clean: bool = True, minimal: bool = False) -> i
     ]
     if NATIVE_DLL.is_file():
         cmd += ["--add-binary", f"{NATIVE_DLL}{SEP}devils_eye/native"]
+    import importlib.util
+    if importlib.util.find_spec("psutil") is not None:
+        cmd += ["--collect-all", "psutil"]
     if onefile:
         cmd.append("--onefile")
     else:

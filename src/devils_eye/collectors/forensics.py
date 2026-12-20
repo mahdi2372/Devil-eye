@@ -38,7 +38,16 @@ from .forensic_parsers import (
     parse_shimcache,
     webkit_to_unix,
 )
-from .helpers import expand_windows_path, hash_file, is_self_meipass, powershell_json, ps_quote
+from .helpers import (
+    SYSTEM_SKIP_DIRS,
+    collect_user_binaries,
+    default_user_scan_roots,
+    expand_windows_path,
+    hash_file,
+    powershell_json,
+    ps_quote,
+    verify_signatures_batch,
+)
 from .pe_inspect import inspect_pe
 
 try:
@@ -46,11 +55,7 @@ try:
 except ImportError:  # pragma: no cover
     winreg = None
 
-SKIP_DIRS = {
-    "windows", "program files", "program files (x86)", "winsxs",
-    "$recycle.bin", "system volume information", "node_modules", ".git",
-    "__pycache__", "packages", "windowsapps",
-}
+SKIP_DIRS = SYSTEM_SKIP_DIRS
 INTERESTING_EXTS = (".exe", ".dll", ".sys", ".msi", ".zip", ".rar", ".7z", ".bat", ".ps1")
 
 
@@ -695,68 +700,31 @@ class ForensicTimelineCollector(Collector):
     # ------------------------------------------------------------------
     def _deep_disk_sweep(self, r: CollectorResult, ctx: PipelineContext) -> None:
         """Bounded multi-drive user-space scan for 3rd-party EXEs/DLLs/SYS."""
-        roots: List[Path] = []
-        for env_key, sub in (
-            ("USERPROFILE", "Downloads"), ("USERPROFILE", "Desktop"),
-            ("USERPROFILE", "Documents"), ("APPDATA", ""), ("LOCALAPPDATA", "Temp"),
-            ("PUBLIC", ""), ("ProgramData", ""),
-        ):
-            base = os.environ.get(env_key)
-            if base:
-                cand = Path(base) / sub if sub else Path(base)
-                if cand.is_dir():
-                    roots.append(cand)
-        # Top-level non-OS custom directories across fixed drives (e.g. D:\Panel)
-        for letter in "CDEFGHIJ":
-            drv = Path(f"{letter}:\\")
-            if not drv.is_dir():
-                continue
-            try:
-                for child in drv.iterdir():
-                    if child.is_dir() and child.name.lower() not in SKIP_DIRS and child.name.lower() != "users":
-                        roots.append(child)
-            except OSError:
-                continue
-
-        found: List[Path] = []
-        seen_dirs = set()
-        for root in roots:
-            self._walk_limited(root, depth=0, max_depth=3, out=found, seen_dirs=seen_dirs, cap=240)
-            if len(found) >= 240:
-                break
-
+        roots = default_user_scan_roots(
+            include_drives=True, user_depth=4, appdata_depth=3, drive_depth=4
+        )
+        found = collect_user_binaries(
+            roots=roots,
+            exts=(".exe", ".dll", ".sys"),
+            per_root_cap=50,
+            total_cap=320,
+        )
         sigs = ctx.shared.get("signatures") or {}
-        already_staged = set()
-        need_sig = []
+        staged_seen = ctx.shared.get("staged_binary_paths") or set()
+        already_seen = set(staged_seen)
         unique_paths: List[Path] = []
+        need_sig: List[str] = []
         for p in found:
             sp = str(p)
             low = sp.lower()
-            if low in already_staged or is_self_meipass(sp):
+            if low in already_seen:
                 continue
-            already_staged.add(low)
+            already_seen.add(low)
             unique_paths.append(p)
             if low not in sigs:
                 need_sig.append(sp)
 
-        extra_sigs: Dict[str, dict] = {}
-        for i in range(0, len(need_sig), 40):
-            chunk = need_sig[i : i + 40]
-            arr = "@(" + ",".join(ps_quote(p) for p in chunk) + ")"
-            rows = powershell_json(
-                f"{arr} | ForEach-Object {{ if (Test-Path -LiteralPath $_) {{ "
-                "$s = Get-AuthenticodeSignature -LiteralPath $_; "
-                "[pscustomobject]@{ Path=$_; Status=$s.Status.ToString(); "
-                "Publisher=if($s.SignerCertificate){$s.SignerCertificate.Subject}else{''} } } }}",
-                timeout=60,
-            )
-            if rows:
-                for row in rows:
-                    st = row.get("Status") or "UnknownError"
-                    extra_sigs[(row.get("Path") or "").lower()] = {
-                        "status": st, "chain_valid": st == "Valid", "publisher": row.get("Publisher") or "",
-                    }
-
+        extra_sigs, _failed_batches = verify_signatures_batch(need_sig) if need_sig else ({}, 0)
         do_pe = bool(ctx.policy.get("pe_inspection", True))
         for p in unique_paths:
             sp = str(p)
@@ -793,23 +761,3 @@ class ForensicTimelineCollector(Collector):
                     },
                 )
             )
-
-    @classmethod
-    def _walk_limited(cls, directory: Path, depth: int, max_depth: int,
-                      out: List[Path], seen_dirs: set, cap: int) -> None:
-        if depth > max_depth or len(out) >= cap:
-            return
-        try:
-            key = str(directory).lower()
-            if key in seen_dirs or directory.name.lower() in SKIP_DIRS:
-                return
-            seen_dirs.add(key)
-            for entry in directory.iterdir():
-                if len(out) >= cap:
-                    return
-                if entry.is_file() and entry.suffix.lower() in (".exe", ".dll", ".sys"):
-                    out.append(entry)
-                elif entry.is_dir():
-                    cls._walk_limited(entry, depth + 1, max_depth, out, seen_dirs, cap)
-        except OSError:
-            return

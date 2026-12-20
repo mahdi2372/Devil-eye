@@ -25,7 +25,7 @@ from ..core.platform_info import is_windows
 from ..native import inspect_file_ntfs, native_available
 from .base import Collector, PipelineContext
 from .forensic_parsers import format_iso
-from .helpers import powershell_json
+from .helpers import powershell_json, verify_signatures_batch
 
 try:
     import winreg  # type: ignore
@@ -345,12 +345,19 @@ class DeepForensicsCollector(Collector):
                 seen.add(pp.lower())
                 cands.append(pp)
 
+        # Skip signed OS / Program Files binaries from noisy MFT build-vs-install skew
+        sigs = ctx.shared.get("signatures") or {}
+        need_sig = [p for p in cands[:25] if Path(p).is_file() and p.lower() not in sigs]
+        extra_sigs, _failed_batches = verify_signatures_batch(need_sig) if need_sig else ({}, 0)
+
         checked = 0
         for p in cands[:25]:
             fp = Path(p)
             if not fp.is_file():
                 continue
             checked += 1
+            sig = sigs.get(p.lower()) or extra_sigs.get(p.lower()) or {}
+            chain_valid = sig.get("chain_valid")
             # 1) Read Zone.Identifier directly on Windows NTFS
             zi_path = f"{p}:Zone.Identifier"
             try:
@@ -392,14 +399,23 @@ class DeepForensicsCollector(Collector):
                                 data={"component": "ntfs_ads", "path": p, "streams": streams},
                             )
                         )
-                    if ntfs_info.get("timestomped"):
-                        r.evidences.append(
-                            Evidence(
-                                kind="telemetry", source="Native:MFT_Timestomp", collector=self.name,
-                                process_path=p,
-                                data={"component": "ntfs_timestomp", "path": p, **ntfs_info},
+                    if ntfs_info.get("timestomped") and chain_valid is not True:
+                        low_p = p.lower()
+                        in_pf = "\\program files\\" in low_p or "\\program files (x86)\\" in low_p
+                        if not (in_pf and chain_valid is not False):
+                            r.evidences.append(
+                                Evidence(
+                                    kind="telemetry", source="Native:MFT_Timestomp", collector=self.name,
+                                    process_path=p,
+                                    data={
+                                        "component": "ntfs_timestomp",
+                                        "path": p,
+                                        "signed": chain_valid,
+                                        "publisher": sig.get("publisher") or "",
+                                        **ntfs_info,
+                                    },
+                                )
                             )
-                        )
 
         r.availability.append(TelemetryAvailability("NTFS ADS / MFT Inspect", checked > 0, f"{checked} user binaries inspected", 0.65, "forensics"))
 

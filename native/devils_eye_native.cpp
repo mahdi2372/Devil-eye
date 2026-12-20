@@ -29,6 +29,10 @@
 #include <evntrace.h>
 #include <evntcons.h>
 #include <psapi.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <mscat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +43,8 @@
 #define DE_EXPORT extern "C" __declspec(dllexport)
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
 #else
 #define DE_EXPORT extern "C" __declspec(dllexport)
 #endif
@@ -1153,4 +1159,245 @@ DE_EXPORT int de_capture_etw_burst(int duration_ms, char* out_json, int out_cap)
     out_json[ctx.pos] = '\0';
     free(props);
     return ctx.count;
+}
+
+// --------------------------------------------------------------------------
+// 7. Fast In-Process Module Enumeration (replaces 50x PowerShell spawns)
+// --------------------------------------------------------------------------
+DE_EXPORT int de_enum_process_modules(
+    const unsigned int* pids,
+    int pid_count,
+    char* out_json,
+    int out_cap
+) {
+    if (!pids || pid_count <= 0 || !out_json || out_cap < 16) return -1;
+    out_json[0] = '[';
+    out_json[1] = ']';
+    out_json[2] = '\0';
+
+    int pos = 1;
+    int emitted = 0;
+
+    for (int p = 0; p < pid_count; ++p) {
+        DWORD pid = (DWORD)pids[p];
+        if (pid <= 4) continue;
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+        if (!hProc) continue;
+
+        HMODULE mods[512];
+        DWORD needed = 0;
+        if (EnumProcessModulesEx(hProc, mods, sizeof(mods), &needed, LIST_MODULES_ALL)) {
+            DWORD count = needed / sizeof(HMODULE);
+            if (count > 512) count = 512;
+            for (DWORD i = 0; i < count; ++i) {
+                wchar_t wpath[MAX_PATH] = {0};
+                if (!GetModuleFileNameExW(hProc, mods[i], wpath, MAX_PATH)) continue;
+                MODULEINFO mi;
+                memset(&mi, 0, sizeof(mi));
+                GetModuleInformation(hProc, mods[i], &mi, sizeof(mi));
+
+                const wchar_t* wname = wcsrchr(wpath, L'\\');
+                wname = wname ? (wname + 1) : wpath;
+
+                char uPath[MAX_PATH * 3] = {0}, escPath[MAX_PATH * 3] = {0};
+                char uName[260] = {0}, escName[260] = {0};
+                wide_to_utf8(wpath, uPath, sizeof(uPath));
+                wide_to_utf8(wname, uName, sizeof(uName));
+                json_escape(uPath, escPath, sizeof(escPath));
+                json_escape(uName, escName, sizeof(escName));
+
+                char item[1400];
+                int n = snprintf(
+                    item, sizeof(item),
+                    "%s{\"pid\":%lu,\"module_path\":\"%s\",\"name\":\"%s\",\"base\":\"0x%p\",\"size\":%lu}",
+                    emitted > 0 ? "," : "",
+                    (unsigned long)pid,
+                    escPath,
+                    escName,
+                    mi.lpBaseOfDll,
+                    (unsigned long)mi.SizeOfImage
+                );
+                if (n > 0 && pos + n + 4 < out_cap) {
+                    memcpy(out_json + pos, item, (size_t)n);
+                    pos += n;
+                    emitted++;
+                }
+            }
+        }
+        CloseHandle(hProc);
+    }
+    out_json[pos++] = ']';
+    out_json[pos] = '\0';
+    return emitted;
+}
+
+// --------------------------------------------------------------------------
+// 8. Native WinVerifyTrust + Catalog Signature Verifier (zero PowerShell)
+// --------------------------------------------------------------------------
+static void extract_signer_from_state(HANDLE hWVTStateData, char* out_pub, int cap) {
+    if (!hWVTStateData || cap <= 0) return;
+    out_pub[0] = '\0';
+    CRYPT_PROVIDER_DATA* pProvData = WTHelperProvDataFromStateData(hWVTStateData);
+    if (!pProvData) return;
+    CRYPT_PROVIDER_SGNR* pSgnr = WTHelperGetProvSignerFromChain(pProvData, 0, FALSE, 0);
+    if (!pSgnr || !pSgnr->pasCertChain || pSgnr->csCertChain == 0 || !pSgnr->pasCertChain[0].pCert) return;
+    wchar_t wpub[256] = {0};
+    CertGetNameStringW(pSgnr->pasCertChain[0].pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, wpub, 256);
+    wide_to_utf8(wpub, out_pub, cap);
+}
+
+static const char* trust_status_name(LONG st) {
+    if (st == ERROR_SUCCESS) return "Valid";
+    if (st == (LONG)TRUST_E_BAD_DIGEST) return "HashMismatch";
+    if (st == (LONG)CERT_E_REVOKED) return "Revoked";
+    if (st == (LONG)TRUST_E_EXPLICIT_DISTRUST || st == (LONG)CERT_E_UNTRUSTEDROOT ||
+        st == (LONG)TRUST_E_SUBJECT_NOT_TRUSTED || st == (LONG)CERT_E_CHAINING) {
+        return "NotTrusted";
+    }
+    if (st == (LONG)TRUST_E_NOSIGNATURE || st == (LONG)TRUST_E_SUBJECT_FORM_UNKNOWN ||
+        st == (LONG)TRUST_E_PROVIDER_UNKNOWN) {
+        return "NotSigned";
+    }
+    return "UnknownError";
+}
+
+DE_EXPORT int de_verify_signatures(
+    const wchar_t* paths_nl,
+    char* out_json,
+    int out_cap
+) {
+    if (!paths_nl || !out_json || out_cap < 16) return -1;
+    out_json[0] = '[';
+    out_json[1] = ']';
+    out_json[2] = '\0';
+
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    HCATADMIN hCatAdmin = NULL;
+    CryptCATAdminAcquireContext(&hCatAdmin, NULL, 0);
+
+    int pos = 1;
+    int emitted = 0;
+    const wchar_t* p = paths_nl;
+
+    while (p && *p) {
+        const wchar_t* nl = wcschr(p, L'\n');
+        size_t len = nl ? (size_t)(nl - p) : wcslen(p);
+        while (len > 0 && (p[len - 1] == L'\r' || p[len - 1] == L' ')) len--;
+
+        if (len > 0 && len < MAX_PATH * 2) {
+            wchar_t wpath[MAX_PATH * 2];
+            memcpy(wpath, p, len * sizeof(wchar_t));
+            wpath[len] = L'\0';
+
+            const char* status = "FileMissing";
+            char pub[300] = {0};
+
+            DWORD attrs = GetFileAttributesW(wpath);
+            if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                WINTRUST_FILE_INFO fi;
+                memset(&fi, 0, sizeof(fi));
+                fi.cbStruct = sizeof(fi);
+                fi.pcwszFilePath = wpath;
+
+                WINTRUST_DATA wtd;
+                memset(&wtd, 0, sizeof(wtd));
+                wtd.cbStruct = sizeof(wtd);
+                wtd.dwUIChoice = WTD_UI_NONE;
+                wtd.fdwRevocationChecks = WTD_REVOKE_NONE;
+                wtd.dwUnionChoice = WTD_CHOICE_FILE;
+                wtd.pFile = &fi;
+                wtd.dwStateAction = WTD_STATEACTION_VERIFY;
+                wtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+                LONG st = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wtd);
+                if (st == ERROR_SUCCESS) {
+                    status = "Valid";
+                    extract_signer_from_state(wtd.hWVTStateData, pub, sizeof(pub));
+                }
+                wtd.dwStateAction = WTD_STATEACTION_CLOSE;
+                WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wtd);
+
+                if (st != ERROR_SUCCESS) {
+                    status = trust_status_name(st);
+                    // Try Windows System Catalog lookup when embedded PE sig is missing
+                    if (st == (LONG)TRUST_E_NOSIGNATURE && hCatAdmin) {
+                        HANDLE hFile = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+                        if (hFile != INVALID_HANDLE_VALUE) {
+                            BYTE hash[64];
+                            DWORD hashLen = sizeof(hash);
+                            if (CryptCATAdminCalcHashFromFileHandle(hFile, &hashLen, hash, 0)) {
+                                HCATINFO hCat = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hash, hashLen, 0, NULL);
+                                if (hCat) {
+                                    CATALOG_INFO ci;
+                                    memset(&ci, 0, sizeof(ci));
+                                    ci.cbStruct = sizeof(ci);
+                                    if (CryptCATCatalogInfoFromContext(hCat, &ci, 0)) {
+                                        wchar_t memberTag[160] = {0};
+                                        for (DWORD hi = 0; hi < hashLen && hi * 2 + 2 < 160; ++hi) {
+                                            swprintf(memberTag + hi * 2, 4, L"%02X", hash[hi]);
+                                        }
+                                        WINTRUST_CATALOG_INFO wci;
+                                        memset(&wci, 0, sizeof(wci));
+                                        wci.cbStruct = sizeof(wci);
+                                        wci.pcwszCatalogFilePath = ci.wszCatalogFile;
+                                        wci.pcwszMemberFilePath = wpath;
+                                        wci.pcwszMemberTag = memberTag;
+                                        wci.pbCalculatedFileHash = hash;
+                                        wci.cbCalculatedFileHash = hashLen;
+                                        wci.hCatAdmin = hCatAdmin;
+
+                                        WINTRUST_DATA cwtd;
+                                        memset(&cwtd, 0, sizeof(cwtd));
+                                        cwtd.cbStruct = sizeof(cwtd);
+                                        cwtd.dwUIChoice = WTD_UI_NONE;
+                                        cwtd.fdwRevocationChecks = WTD_REVOKE_NONE;
+                                        cwtd.dwUnionChoice = WTD_CHOICE_CATALOG;
+                                        cwtd.pCatalog = &wci;
+                                        cwtd.dwStateAction = WTD_STATEACTION_VERIFY;
+                                        cwtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+                                        LONG cst = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &cwtd);
+                                        if (cst == ERROR_SUCCESS) {
+                                            status = "Valid";
+                                            extract_signer_from_state(cwtd.hWVTStateData, pub, sizeof(pub));
+                                            if (!pub[0]) snprintf(pub, sizeof(pub), "Microsoft Windows");
+                                        }
+                                        cwtd.dwStateAction = WTD_STATEACTION_CLOSE;
+                                        WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &cwtd);
+                                    }
+                                    CryptCATAdminReleaseCatalogContext(hCatAdmin, hCat, 0);
+                                }
+                            }
+                            CloseHandle(hFile);
+                        }
+                    }
+                }
+            }
+
+            char uPath[MAX_PATH * 4] = {0}, escPath[MAX_PATH * 4] = {0}, escPub[400] = {0};
+            wide_to_utf8(wpath, uPath, sizeof(uPath));
+            json_escape(uPath, escPath, sizeof(escPath));
+            json_escape(pub, escPub, sizeof(escPub));
+
+            char item[2048];
+            int n = snprintf(
+                item, sizeof(item),
+                "%s{\"path\":\"%s\",\"status\":\"%s\",\"publisher\":\"%s\"}",
+                emitted > 0 ? "," : "",
+                escPath, status, escPub
+            );
+            if (n > 0 && pos + n + 4 < out_cap) {
+                memcpy(out_json + pos, item, (size_t)n);
+                pos += n;
+                emitted++;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+
+    if (hCatAdmin) CryptCATAdminReleaseContext(hCatAdmin, 0);
+    out_json[pos++] = ']';
+    out_json[pos] = '\0';
+    return emitted;
 }

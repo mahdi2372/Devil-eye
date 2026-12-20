@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
@@ -62,4 +64,7 @@ class ServiceCollector(Collector):
             end = p.find('"', 1)
             if end > 0:
                 return p[1:end]
+        m = re.match(r"^(.*?\.(?:exe|sys|dll))(?=\s|$)", p, re.I)
+        if m:
+            return m.group(1)
         return p.split(" /")[0].split(" -")[0] if p else ""

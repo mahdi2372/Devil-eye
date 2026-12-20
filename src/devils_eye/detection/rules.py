@@ -1835,6 +1835,15 @@ def ntfs_mft_timestomping(snap: HostSnapshot, policy: Policy) -> List[Indicator]
             continue
         seen.add(p.lower())
         view = snap.find_process_by_path(p)
+        signed = ev.data.get("signed")
+        if signed is None and view is not None:
+            signed = view.signed
+        low = p.lower()
+        # MSI/ZIP installers preserve older build timestamps inside $SI vs newer install $FN
+        if signed is True:
+            continue
+        if ("\\windows\\" in low or "\\program files\\" in low or "\\program files (x86)\\" in low) and signed is not False:
+            continue
         out.append(_mk(
             f"NTFS timestomping: {ntpath.basename(p)}",
             f"'{p}' has $STANDARD_INFORMATION older than $FILE_NAME ($SI={ev.data.get('si_create_ft')}, $FN={ev.data.get('fn_create_ft')}).",

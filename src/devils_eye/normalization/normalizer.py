@@ -173,7 +173,7 @@ class Normalizer:
     def _sig_bool(status: str) -> Optional[bool]:
         if status == "Valid":
             return True
-        if status in ("NotSigned", "HashMismatch", "NotTrusted", "Incompatible"):
+        if status in ("NotSigned", "HashMismatch", "NotTrusted", "Incompatible", "Revoked", "UnknownError"):
             return False
         return None
 

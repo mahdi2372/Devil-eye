@@ -103,7 +103,8 @@ def run_cmd(
         proc = subprocess.run(  # noqa: S603 — args are constructed internally
             list(args) if not shell else " ".join(args),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             shell=shell,
             creationflags=0x08000000 if is_windows() else 0,  # CREATE_NO_WINDOW

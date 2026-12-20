@@ -28,7 +28,14 @@ from ..core.models import CollectorResult, Evidence, TelemetryAvailability
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
 from .forensic_parsers import filetime_to_unix, format_iso
-from .helpers import expand_windows_path, hash_file, is_self_meipass, powershell_json, ps_quote
+from .helpers import (
+    collect_user_binaries,
+    default_user_scan_roots,
+    expand_windows_path,
+    hash_file,
+    is_self_meipass,
+    verify_signatures_batch,
+)
 from .pe_inspect import inspect_pe
 from .regf_parser import parse_amcache_entries
 
@@ -115,7 +122,7 @@ class ArtifactCollector(Collector):
         self._prefetch(r, limit=0 if forensic else 300)
         self._bam_dam(r)
         self._userassist(r)
-        self._staged_binaries(r, ctx, limit=250 if forensic else 80)
+        self._staged_binaries(r, ctx, limit=280 if forensic else 160)
         self._hosts(r)
         self._metadata_targets(r)
         r.metrics = {"artifacts": len(r.evidences)}
@@ -363,75 +370,31 @@ class ArtifactCollector(Collector):
         )
 
     # ------------------------------------------------------------------
-    def _staged_binaries(self, r: CollectorResult, ctx: PipelineContext, limit: int = 80) -> None:
-        """Scan high-risk user staging directories (depth<=2) for 3rd-party EXEs/DLLs."""
-        dirs: List[Path] = []
-        for env_key, sub in (
-            ("TEMP", ""),
-            ("USERPROFILE", "Downloads"),
-            ("USERPROFILE", "Desktop"),
-            ("USERPROFILE", "Documents"),
-            ("APPDATA", ""),
-            ("PUBLIC", ""),
-        ):
-            base = os.environ.get(env_key)
-            if not base:
-                continue
-            cand = Path(base) / sub if sub else Path(base)
-            if cand.is_dir():
-                dirs.append(cand)
-        seen_paths = set()
-        found_files: List[Path] = []
-        for d in dirs:
-            try:
-                for p in d.iterdir():
-                    if is_self_meipass(str(p)):
-                        continue
-                    if p.is_file() and p.suffix.lower() in (".exe", ".dll"):
-                        found_files.append(p)
-                    elif p.is_dir():
-                        try:
-                            for child in p.iterdir():
-                                if is_self_meipass(str(child)):
-                                    continue
-                                if child.is_file() and child.suffix.lower() in (".exe", ".dll"):
-                                    found_files.append(child)
-                        except OSError:
-                            pass
-            except OSError:
-                continue
-        found_files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    def _staged_binaries(self, r: CollectorResult, ctx: PipelineContext, limit: int = 160) -> None:
+        """Scan high-risk user staging directories and custom drive folders for 3rd-party EXEs/DLLs."""
+        roots = default_user_scan_roots(
+            include_drives=True, user_depth=3, appdata_depth=2, drive_depth=3
+        )
+        candidates = collect_user_binaries(
+            roots=roots,
+            exts=(".exe", ".dll"),
+            per_root_cap=45,
+            total_cap=limit,
+        )
         sigs = ctx.shared.get("signatures") or {}
         do_pe = bool(ctx.policy.get("pe_inspection", True))
-        candidates = found_files[:limit]
-        # Batch-verify Authenticode for staged files not already verified by SignatureCollector
         need_sig = [str(p) for p in candidates if str(p).lower() not in sigs]
-        extra_sigs: Dict[str, dict] = {}
-        if need_sig:
-            for i in range(0, len(need_sig), 40):
-                chunk = need_sig[i : i + 40]
-                arr = "@(" + ",".join(ps_quote(p) for p in chunk) + ")"
-                rows = powershell_json(
-                    f"{arr} | ForEach-Object {{ if (Test-Path -LiteralPath $_) {{ "
-                    "$s = Get-AuthenticodeSignature -LiteralPath $_; "
-                    "[pscustomobject]@{ Path=$_; Status=$s.Status.ToString(); "
-                    "Publisher=if($s.SignerCertificate){$s.SignerCertificate.Subject}else{''} } } }}",
-                    timeout=60,
-                )
-                if rows:
-                    for row in rows:
-                        st = row.get("Status") or "UnknownError"
-                        extra_sigs[(row.get("Path") or "").lower()] = {
-                            "status": st,
-                            "chain_valid": st == "Valid",
-                            "publisher": row.get("Publisher") or "",
-                        }
+        extra_sigs, _failed_batches = verify_signatures_batch(need_sig) if need_sig else ({}, 0)
+
+        staged_seen = ctx.shared.setdefault("staged_binary_paths", set())
+        seen_paths = set()
         for p in candidates:
             sp = str(p)
             low = sp.lower()
             if low in seen_paths:
                 continue
             seen_paths.add(low)
+            staged_seen.add(low)
             sig = sigs.get(low) or extra_sigs.get(low) or {}
             chain_valid = sig.get("chain_valid")
             pe_info = sig.get("pe") or (

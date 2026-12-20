@@ -15,7 +15,7 @@ from typing import Dict, List
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
 from .base import Collector, PipelineContext
-from .helpers import expand_windows_path, hash_file, is_self_meipass, is_self_process, powershell_json, ps_quote
+from .helpers import expand_windows_path, hash_file, is_self_meipass, is_self_process, verify_signatures_batch
 from .kernel_boot import load_byovd_catalog
 from .pe_inspect import inspect_pe
 
@@ -45,36 +45,19 @@ class SignatureCollector(Collector):
         paths = self._unique_paths(ctx)
         if not paths:
             return r
-        status_by_path: Dict[str, dict] = {}
-        # Batch in chunks to keep the PowerShell command line sane.
-        for i in range(0, len(paths), 48):
-            chunk = paths[i : i + 48]
-            arr = "@(" + ",".join(ps_quote(p) for p in chunk) + ")"
-            rows = powershell_json(
-                f"{arr} | ForEach-Object {{ if (Test-Path -LiteralPath $_) {{ "
-                "$s = Get-AuthenticodeSignature -LiteralPath $_; "
-                "[pscustomobject]@{ Path=$_; Status=$s.Status.ToString(); "
-                "Publisher=if($s.SignerCertificate){$s.SignerCertificate.Subject}else{''}; "
-                "NotAfter=if($s.SignerCertificate){$s.SignerCertificate.NotAfter.ToString('o')}else{''}; "
-                "Timestamp=if($s.TimeStamperCertificate){$s.TimeStamperCertificate.NotAfter.ToString('o')}else{''} } "
-                "} else { [pscustomobject]@{ Path=$_; Status='FileMissing'; Publisher=''; NotAfter=''; Timestamp='' } } }",
-                timeout=90,
-            )
-            if rows is None:
-                r.errors.append("Authenticode query failed for a batch")
-                continue
-            for row in rows:
-                status_by_path[(row.get("Path") or "").lower()] = row
+        status_by_path, failed_batches = verify_signatures_batch(paths)
+        if failed_batches:
+            r.errors.append(f"Authenticode query failed for {failed_batches} batch(es)")
 
         do_pe = bool(ctx.policy.get("pe_inspection", True))
         byovd_names, _byovd_hashes = load_byovd_catalog()
         pe_cache: Dict[str, dict] = {}
         for p in paths:
             low = p.lower()
-            row = status_by_path.get(low) or {"Status": "UnknownError"}
-            status = row.get("Status") or "UnknownError"
+            row = status_by_path.get(low) or {}
+            status = row.get("Status") or "Unchecked"
             publisher = row.get("Publisher") or ""
-            chain_valid = status == "Valid"
+            chain_valid = row.get("chain_valid")
             exists = status != "FileMissing" and Path(p).is_file()
             sha = ""
             if exists:
@@ -95,7 +78,7 @@ class SignatureCollector(Collector):
                 pe_cache[low] = pe_info
             ev = Evidence(
                 kind="signature",
-                source="Get-AuthenticodeSignature",
+                source="WinVerifyTrust/Authenticode",
                 collector=self.name,
                 process_path=p,
                 hash_sha256=sha,

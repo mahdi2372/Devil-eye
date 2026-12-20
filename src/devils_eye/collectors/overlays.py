@@ -22,8 +22,9 @@ WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
 
 PANEL_TITLE_RE = re.compile(
-    r"\b(aimbot|headshot|ff\s*panel|panel\s*vip|xiter|ffh4x|chams|wallhack|"
-    r"magic\s*bullet|anti[-_ ]?ban|emulator\s*bypass|dll\s*injector|esp\s*overlay)\b",
+    r"(aimbot|headshot|ff\s*panel|panel\s*vip|xiter|ffh4x|chams|wallhack|"
+    r"magic\s*bullet|anti[-_ ]?ban|emulator\s*bypass|dll\s*injector|esp\s*overlay|"
+    r"silent\s*aim|aimlock|aimfov|regedit\s*ff|spoofer\s*vip|free\s*fire\s*hack)",
     re.I,
 )
 

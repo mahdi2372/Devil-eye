@@ -85,21 +85,31 @@ KERNEL_DANGEROUS_APIS = {
 
 CHEAT_STRING_PATTERNS = [
     ("libil2cpp", re.compile(rb"libil2cpp", re.I)),
-    ("hd-player", re.compile(rb"hd-player\.exe", re.I)),
-    ("dnplayer", re.compile(rb"dnplayer\.exe", re.I)),
-    ("freefire", re.compile(rb"free\s*fire", re.I)),
-    ("aimbot", re.compile(rb"\baimbot\b", re.I)),
-    ("headshot", re.compile(rb"\bheadshot\b", re.I)),
-    ("aimfov", re.compile(rb"\baim\s*fov\b|\baimfov\b", re.I)),
-    ("norecoil", re.compile(rb"\bno\s*recoil\b|\bnorecoil\b", re.I)),
-    ("chams", re.compile(rb"\bchams\b", re.I)),
-    ("wallhack", re.compile(rb"\bwallhack\b", re.I)),
+    ("hd-player", re.compile(rb"hd-player(?:\.exe)?", re.I)),
+    ("dnplayer", re.compile(rb"dnplayer(?:\.exe)?|ldplayer", re.I)),
+    ("smartgaga", re.compile(rb"projecttitan(?:\.exe)?|androidprocess(?:\.exe)?|titanengine", re.I)),
+    ("freefire", re.compile(rb"free\s*fire|com\.dts\.freefire", re.I)),
+    ("aimbot", re.compile(rb"\baimbot\b|\baimlock\b|\bsilent\s*aim\b|\baim\s*neck\b|\baim\s*head\b", re.I)),
+    ("headshot", re.compile(rb"\bheadshot\b|\bdrag\s*headshot\b|\bheadtrick\b", re.I)),
+    ("aimfov", re.compile(rb"\baim\s*fov\b|\baimfov\b|\bfov\s*circle\b", re.I)),
+    ("norecoil", re.compile(rb"\bno\s*recoil\b|\bnorecoil\b|\bzero\s*recoil\b", re.I)),
+    ("chams", re.compile(rb"\bchams\b|\bantenna\s*head\b", re.I)),
+    ("wallhack", re.compile(rb"\bwallhack\b|\besp\s*(box|line|skeleton|name)\b", re.I)),
     ("magic_bullet", re.compile(rb"magic\s*bullet", re.I)),
-    ("aob_scan", re.compile(rb"\baob\s*scan\b|\baobscan\b", re.I)),
-    ("antiban", re.compile(rb"\banti[-_ ]?ban\b", re.I)),
-    ("ff_panel", re.compile(rb"\bff\s*panel\b|\bpanel\s*vip\b|\bxiter\b|\bffh4x\b", re.I)),
-    ("speedhack", re.compile(rb"\bspeed\s*hack\b|\bspeedhack\b", re.I)),
+    ("aob_scan", re.compile(rb"\baob\s*scan\b|\baobscan\b|\baob\s*replace\b", re.I)),
+    ("antiban", re.compile(rb"\banti[-_ ]?ban\b|\buid\s*bypass\b|\bemulator\s*bypass\b|\bstream\s*mode\b|\bobs\s*bypass\b", re.I)),
+    ("ff_panel", re.compile(rb"\bff\s*panel\b|\bpanel\s*vip\b|\bxiter\b|\bffh4x\b|\bregedit\s*ff\b", re.I)),
+    ("speedhack", re.compile(rb"\bspeed\s*hack\b|\bspeedhack\b|\bfake\s*lag\b|\bfast\s*reload\b", re.I)),
+    ("memory_lib", re.compile(rb"\b(VAMemory|Swed32|Swed64|Memory\.dll|MemLib)\b|costura\.memory", re.I)),
     ("imgui", re.compile(rb"imgui\.ini|dear imgui", re.I)),
+]
+
+DOTNET_PACKER_MARKERS = [
+    ("ConfuserEx", re.compile(rb"ConfusedByAttribute|ConfuserEx", re.I)),
+    (".NET Reactor", re.compile(rb"NETReactor|__StaticArrayInitTypeSize.*Reactor", re.I)),
+    ("SmartAssembly", re.compile(rb"Powered by SmartAssembly", re.I)),
+    ("Costura.Fody", re.compile(rb"costura\.[a-z0-9_.-]+\.(dll|exe)\.compressed", re.I)),
+    ("PyArmor", re.compile(rb"__pyarmor__|pyarmor_runtime", re.I)),
 ]
 
 AUTH_SDK_PATTERNS = [
@@ -235,7 +245,7 @@ def _extract_version_strings(blob: bytes) -> Dict[str, str]:
     return out
 
 
-def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool = True) -> Dict[str, Any]:
+def inspect_pe(path: str, max_bytes: int = 24 * 1024 * 1024, scan_strings: bool = True) -> Dict[str, Any]:
     """Parse PE headers, sections, entropy, imports, packers, auth SDKs, and cheat keywords."""
     info: Dict[str, Any] = {
         "is_pe": False,
@@ -391,6 +401,36 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
     info["injection_apis"] = inj
     info["input_hook_apis"] = inp
     info["kernel_apis"] = krn
+
+    # .NET metadata markers & P/Invoke API extraction (C# panels rarely use native IAT)
+    if info["is_dotnet"] or scan_strings:
+        for packer_name, pat in DOTNET_PACKER_MARKERS:
+            if packer_name not in packers and (pat.search(blob) or (tail and pat.search(tail))):
+                packers.append(packer_name)
+    if info["is_dotnet"]:
+        has_win32_mod = bool(re.search(rb"\x00(?:kernel32|ntdll|user32)(?:\.dll)?\x00", blob, re.I))
+        dotnet_rw: List[str] = []
+        dotnet_inj: List[str] = []
+        dotnet_inp: List[str] = []
+        for api_set, target in (
+            (MEMORY_RW_APIS, dotnet_rw),
+            (INJECTION_APIS, dotnet_inj),
+            (INPUT_HOOK_APIS, dotnet_inp),
+        ):
+            for fname in api_set:
+                needle = b"\x00" + fname.encode("ascii") + b"\x00"
+                if needle in blob or fname.encode("utf-16le") in blob:
+                    target.append(fname)
+        if has_win32_mod or (len(dotnet_rw) + len(dotnet_inj) + len(dotnet_inp)) >= 2:
+            for fname in dotnet_rw:
+                if fname not in mem_rw:
+                    mem_rw.append(fname)
+            for fname in dotnet_inj:
+                if fname not in inj:
+                    inj.append(fname)
+            for fname in dotnet_inp:
+                if fname not in inp:
+                    inp.append(fname)
 
     # VersionInfo + masquerade check
     ver = _extract_version_strings(blob)

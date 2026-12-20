@@ -8,7 +8,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..core.platform_info import run_cmd
 
@@ -27,11 +27,16 @@ def powershell_json(script: str, timeout: float = 45.0) -> Optional[List[Dict[st
     stringified JSON defensively if PowerShell returns one.
     """
     cleaned = _TRAILING_CONVERT_RE.sub("", script.strip())
-    wrapped = f"{PS_JSON_PROLOGUE} $res = @({cleaned}); $res | ConvertTo-Json -Depth 6 -Compress"
+    wrapped = (
+        f"{PS_JSON_PROLOGUE} $res = @({cleaned}); "
+        "if ($res.Count -eq 0) { '[]' } else { $res | ConvertTo-Json -Depth 6 -Compress }"
+    )
     res = run_cmd([wrapped], timeout=timeout, powershell=True)
-    if res is None or not res.ok or not res.stdout.strip():
+    if res is None or not res.ok:
         return None
-    text = res.stdout.strip()
+    text = (res.stdout or "").strip()
+    if not text or text == "null":
+        return []
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
@@ -39,6 +44,8 @@ def powershell_json(script: str, timeout: float = 45.0) -> Optional[List[Dict[st
             parsed = json.loads("[" + text + "]")
         except json.JSONDecodeError:
             return None
+    if parsed is None:
+        return []
     if isinstance(parsed, str):
         try:
             parsed = json.loads(parsed)
@@ -49,6 +56,77 @@ def powershell_json(script: str, timeout: float = 45.0) -> Optional[List[Dict[st
     if isinstance(parsed, list):
         return [p for p in parsed if isinstance(p, dict)]
     return None
+
+
+def verify_signatures_batch(paths: List[str]) -> tuple[Dict[str, Dict[str, Any]], int]:
+    """Verify Authenticode signatures via native WinVerifyTrust first, PowerShell fallback.
+
+    Returns ``(status_by_path_lower, failed_batches)``.
+    """
+    from ..native import native_available, verify_signatures_native
+
+    out: Dict[str, Dict[str, Any]] = {}
+    remaining: List[str] = list(paths)
+
+    def normalized_row(path: str, status: str, publisher: str = "", not_after: str = "", timestamp: str = "") -> Dict[str, Any]:
+        status = status or "UnknownError"
+        if status == "Valid":
+            chain_valid: Optional[bool] = True
+        elif status in ("NotSigned", "HashMismatch", "NotTrusted", "Incompatible", "Revoked"):
+            chain_valid = False
+        else:
+            # An unavailable verifier is not evidence that a file is unsigned.
+            chain_valid = None
+        return {
+            "Path": path,
+            "Status": status,
+            "status": status,
+            "Publisher": publisher,
+            "publisher": publisher,
+            "NotAfter": not_after,
+            "Timestamp": timestamp,
+            "chain_valid": chain_valid,
+        }
+
+    if native_available() and remaining:
+        native_rows = verify_signatures_native(remaining)
+        if native_rows is not None:
+            for row in native_rows:
+                p = str(row.get("path") or "")
+                if p:
+                    out[p.lower()] = normalized_row(
+                        p, row.get("status") or "UnknownError", row.get("publisher") or ""
+                    )
+            remaining = [p for p in remaining if p.lower() not in out]
+
+    failed_batches = 0
+    for i in range(0, len(remaining), 48):
+        chunk = remaining[i : i + 48]
+        arr = "@(" + ",".join(ps_quote(p) for p in chunk) + ")"
+        rows = powershell_json(
+            f"{arr} | ForEach-Object {{ if (Test-Path -LiteralPath $_) {{ "
+            "$s = Get-AuthenticodeSignature -LiteralPath $_; "
+            "[pscustomobject]@{ Path=$_; Status=$s.Status.ToString(); "
+            "Publisher=if($s.SignerCertificate){$s.SignerCertificate.Subject}else{''}; "
+            "NotAfter=if($s.SignerCertificate){$s.SignerCertificate.NotAfter.ToString('o')}else{''}; "
+            "Timestamp=if($s.TimeStamperCertificate){$s.TimeStamperCertificate.NotAfter.ToString('o')}else{''} } "
+            "} else { [pscustomobject]@{ Path=$_; Status='FileMissing'; Publisher=''; NotAfter=''; Timestamp='' } } }}",
+            timeout=90,
+        )
+        if rows is None:
+            failed_batches += 1
+            continue
+        for row in rows:
+            p = row.get("Path") or ""
+            if p:
+                out[p.lower()] = normalized_row(
+                    p,
+                    row.get("Status") or "UnknownError",
+                    row.get("Publisher") or "",
+                    row.get("NotAfter") or "",
+                    row.get("Timestamp") or "",
+                )
+    return out, failed_batches
 
 
 def ps_quote(value: str) -> str:
@@ -128,3 +206,165 @@ def is_self_meipass(path: str) -> bool:
         return os.path.abspath(path).lower().startswith(os.path.abspath(meipass).lower())
     except OSError:
         return False
+
+
+SYSTEM_SKIP_DIRS = frozenset({
+    "windows", "program files", "program files (x86)", "winsxs",
+    "$recycle.bin", "system volume information", "node_modules", ".git",
+    "__pycache__", "windowsapps", "site-packages", "venv", ".venv", ".gradle",
+})
+
+APPDATA_NOISE_DIRS = frozenset({
+    "google", "mozilla", "microsoft", "discord", "spotify", "slack", "teams",
+    "code", "vscode", "jetbrains", "adobe", "nvidia", "amd", "intel",
+    "cache", "code cache", "gpucache", "shadercache", "crashpad", "packages",
+    "python", "uv", "npm", "pip", "cargo", "rustup", "steam", "epic games",
+})
+
+PRIORITY_BINARY_RE = re.compile(
+    r"(panel|cheat|hack|aimbot|headshot|xiter|ffh4x|loader|inject|bypass|"
+    r"spoofer|keyauth|menu|vip|mod|regedit|macro|chams|esp|wallhack|"
+    r"silent|magic|recoil|emulat|h4x|sensi|drag|ff_)",
+    re.I,
+)
+
+
+def default_user_scan_roots(
+    include_drives: bool = True,
+    user_depth: int = 3,
+    appdata_depth: int = 2,
+    drive_depth: int = 3,
+) -> List[Tuple[Path, int, bool]]:
+    """Return ``(root_path, max_depth, filter_appdata_noise)`` scan roots.
+
+    Prioritizes user staging directories (Downloads, Desktop, Temp, Documents,
+    Public), then AppData/ProgramData (with noisy browser/IDE cache filtering),
+    then non-OS top-level folders across fixed drives C:..J:.
+    """
+    roots: List[Tuple[Path, int, bool]] = []
+    seen_roots = set()
+
+    def _add(p: Path, depth: int, filter_noise: bool) -> None:
+        try:
+            if not p.is_dir():
+                return
+            key = str(p.resolve()).lower()
+        except OSError:
+            return
+        if key not in seen_roots:
+            seen_roots.add(key)
+            roots.append((p, depth, filter_noise))
+
+    for env_key, sub in (
+        ("USERPROFILE", "Downloads"),
+        ("USERPROFILE", "Desktop"),
+        ("TEMP", ""),
+        ("LOCALAPPDATA", "Temp"),
+        ("USERPROFILE", "Documents"),
+        ("PUBLIC", ""),
+    ):
+        base = os.environ.get(env_key)
+        if base:
+            _add(Path(base) / sub if sub else Path(base), user_depth, False)
+
+    for env_key in ("APPDATA", "LOCALAPPDATA", "ProgramData"):
+        base = os.environ.get(env_key)
+        if base:
+            _add(Path(base), appdata_depth, True)
+
+    if include_drives:
+        for letter in "CDEFGHIJ":
+            drv = Path(f"{letter}:\\")
+            if not drv.is_dir():
+                continue
+            try:
+                for child in drv.iterdir():
+                    low = child.name.lower()
+                    if child.is_dir() and low not in SYSTEM_SKIP_DIRS and low != "users":
+                        _add(child, drive_depth, False)
+            except OSError:
+                continue
+    return roots
+
+
+def _walk_root_binaries(
+    directory: Path,
+    depth: int,
+    max_depth: int,
+    exts: Tuple[str, ...],
+    filter_noise: bool,
+    seen_dirs: set,
+    out: List[Tuple[int, float, Path]],
+    walk_cap: int = 400,
+) -> None:
+    if depth > max_depth or len(out) >= walk_cap:
+        return
+    try:
+        key = str(directory).lower()
+        name_low = directory.name.lower()
+        if key in seen_dirs or name_low in SYSTEM_SKIP_DIRS:
+            return
+        if filter_noise and depth >= 1 and name_low in APPDATA_NOISE_DIRS:
+            return
+        seen_dirs.add(key)
+        for entry in directory.iterdir():
+            if len(out) >= walk_cap:
+                return
+            sp = str(entry)
+            if is_self_meipass(sp):
+                continue
+            if entry.is_file() and entry.suffix.lower() in exts:
+                try:
+                    mtime = entry.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                prio = 1 if PRIORITY_BINARY_RE.search(entry.name) else 0
+                out.append((prio, mtime, entry))
+            elif entry.is_dir():
+                _walk_root_binaries(
+                    entry, depth + 1, max_depth, exts, filter_noise, seen_dirs, out, walk_cap
+                )
+    except OSError:
+        return
+
+
+def collect_user_binaries(
+    roots: Optional[Sequence[Tuple[Path, int, bool]]] = None,
+    exts: Tuple[str, ...] = (".exe", ".dll"),
+    per_root_cap: int = 45,
+    total_cap: int = 160,
+    include_drives: bool = True,
+) -> List[Path]:
+    """Collect user-space binaries fairly across roots without AppData starvation.
+
+    Each root gets its own budget (``per_root_cap``) sorted by
+    ``(priority_filename, mtime)`` so deep panels on Desktop or ``D:\\`` are
+    never crowded out by hundreds of unrelated updater/browser files.
+    """
+    if roots is None:
+        roots = default_user_scan_roots(include_drives=include_drives)
+
+    seen_dirs: set = set()
+    seen_files: set = set()
+    ranked: List[Tuple[int, float, Path]] = []
+
+    for root, max_depth, filter_noise in roots:
+        bucket: List[Tuple[int, float, Path]] = []
+        _walk_root_binaries(
+            root, 0, max_depth, exts, filter_noise, seen_dirs, bucket,
+            walk_cap=max(per_root_cap * 8, 250),
+        )
+        bucket.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        taken = 0
+        for prio, mtime, p in bucket:
+            low = str(p).lower()
+            if low in seen_files:
+                continue
+            seen_files.add(low)
+            ranked.append((prio, mtime, p))
+            taken += 1
+            if taken >= per_root_cap:
+                break
+
+    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in ranked[:total_cap]]

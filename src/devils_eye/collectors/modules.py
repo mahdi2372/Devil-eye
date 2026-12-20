@@ -15,6 +15,7 @@ from typing import List
 
 from ..core.models import CollectorResult, Evidence
 from ..core.platform_info import is_windows
+from ..native import enum_process_modules, native_available
 from .base import Collector, PipelineContext
 from .helpers import expand_windows_path, is_self_process, powershell_json
 
@@ -50,40 +51,54 @@ class ModuleCollector(Collector):
             r.metrics = {"note": "no protected/shortlisted processes running"}
             return r
         budget = int(ctx.policy.get("max_processes_deep", 50))
-        for proc in targets[:budget]:
-            rows = powershell_json(
-                f"$p = Get-Process -Id {int(proc['pid'])} -ErrorAction SilentlyContinue; "
-                "if ($p) { try { $p.Modules | ForEach-Object { "
-                "[pscustomobject]@{ FileName=$_.FileName; ModuleName=$_.ModuleName; "
-                "BaseAddress=('0x' + $_.BaseAddress.ToString('X')); "
-                "ModuleMemorySize=[int64]$_.ModuleMemorySize } } } catch {} }",
-                timeout=30,
-            )
-            if rows is None:
-                continue
-            for m in rows:
-                mpath = expand_windows_path(m.get("FileName") or "")
-                r.evidences.append(
-                    Evidence(
-                        kind="module",
-                        source="EnumProcessModules",
-                        collector=self.name,
-                        pid=proc["pid"],
-                        process_path=proc.get("path") or "",
-                        data={
-                            "pid": proc["pid"],
-                            "process_path": proc.get("path") or "",
-                            "module_path": mpath,
-                            "name": m.get("ModuleName") or "",
-                            "base": m.get("BaseAddress") or "",
-                            "size": m.get("ModuleMemorySize"),
-                            "sha256": "", "signed": None, "publisher": "",
-                            "signature_status": "",
-                        },
-                    )
+        batch = targets[:budget]
+        by_pid = {int(p["pid"]): p for p in batch if p.get("pid")}
+        pids = list(by_pid.keys())
+
+        rows = enum_process_modules(pids) if (pids and native_available()) else None
+        if rows is None and pids:
+            # Single batched PowerShell fallback instead of 50 separate PowerShell launches
+            rows = []
+            for i in range(0, len(pids), 25):
+                id_list = ",".join(str(x) for x in pids[i : i + 25])
+                part = powershell_json(
+                    f"@({id_list}) | ForEach-Object {{ "
+                    "$p = Get-Process -Id $_ -ErrorAction SilentlyContinue; "
+                    "if ($p) { try { $pidVal=$_; $p.Modules | ForEach-Object { "
+                    "[pscustomobject]@{ pid=$pidVal; module_path=$_.FileName; name=$_.ModuleName; "
+                    "base=('0x' + $_.BaseAddress.ToString('X')); size=[int64]$_.ModuleMemorySize } } } catch {} } }",
+                    timeout=45,
                 )
+                if part:
+                    rows.extend(part)
+
+        for m in rows or []:
+            pid = int(m.get("pid") or 0)
+            proc = by_pid.get(pid) or {}
+            mpath = expand_windows_path(m.get("module_path") or m.get("FileName") or "")
+            if not mpath:
+                continue
+            r.evidences.append(
+                Evidence(
+                    kind="module",
+                    source="Native:EnumProcessModules" if native_available() else "EnumProcessModules",
+                    collector=self.name,
+                    pid=pid,
+                    process_path=proc.get("path") or "",
+                    data={
+                        "pid": pid,
+                        "process_path": proc.get("path") or "",
+                        "module_path": mpath,
+                        "name": m.get("name") or m.get("ModuleName") or "",
+                        "base": m.get("base") or m.get("BaseAddress") or "",
+                        "size": m.get("size") or m.get("ModuleMemorySize"),
+                        "sha256": "", "signed": None, "publisher": "",
+                        "signature_status": "",
+                    },
+                )
+            )
         ctx.shared["modules"] = [e.data for e in r.evidences]
-        r.metrics = {"targets": min(len(targets), budget), "modules": len(r.evidences)}
+        r.metrics = {"targets": len(pids), "modules": len(r.evidences)}
         return r
 
     # ------------------------------------------------------------------

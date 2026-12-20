@@ -507,16 +507,42 @@ class KernelBootCollector(Collector):
         finally:
             kernel32.CloseHandle(snap)
 
-        # Look for Toolhelp PIDs absent from WMI (ignoring 0/4 Idle/System)
-        for pid, exe in toolhelp.items():
-            if pid > 4 and pid not in wmi_pids:
-                r.evidences.append(
-                    Evidence(
-                        kind="telemetry", source="CrossView:ToolhelpVsWMI", collector=self.name,
-                        pid=pid, process_path=exe,
-                        data={"component": "cross_view_process", "pid": pid, "name": exe, "reason": "present in Toolhelp32 snapshot but absent in Win32_Process"},
-                    )
+        # Re-verify against a fresh Win32_Process query so normal short-lived or
+        # newly spawned processes (e.g. svchost after ProcessCollector) don't FP.
+        suspects = [(pid, exe) for pid, exe in toolhelp.items() if pid > 4 and pid not in wmi_pids]
+        if suspects:
+            fresh_rows = powershell_json(
+                "Get-CimInstance Win32_Process -Property ProcessId | Select-Object ProcessId",
+                timeout=20,
+            )
+            if fresh_rows is None:
+                suspects = []
+            else:
+                fresh_pids = {int(row.get("ProcessId") or -1) for row in fresh_rows}
+                still_missing = []
+                for pid, exe in suspects:
+                    if pid in fresh_pids:
+                        continue
+                    # Ensure PID is actually still alive (not a just-exited worker)
+                    h = kernel32.OpenProcess(0x1000, False, int(pid))
+                    if not h:
+                        continue
+                    try:
+                        code = ctypes.c_uint32(0)
+                        if kernel32.GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259:
+                            still_missing.append((pid, exe))
+                    finally:
+                        kernel32.CloseHandle(h)
+                suspects = still_missing
+
+        for pid, exe in suspects:
+            r.evidences.append(
+                Evidence(
+                    kind="telemetry", source="CrossView:ToolhelpVsWMI", collector=self.name,
+                    pid=pid, process_path=exe,
+                    data={"component": "cross_view_process", "pid": pid, "name": exe, "reason": "present in Toolhelp32 snapshot but absent in Win32_Process"},
                 )
+            )
 
     # ------------------------------------------------------------------
     def _minifilters(self, r: CollectorResult) -> None:

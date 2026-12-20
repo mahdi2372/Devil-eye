@@ -49,6 +49,8 @@ def load_native():
             ("de_inspect_file_ntfs", [ctypes.c_wchar_p, ctypes.c_char_p, ctypes.c_int]),
             ("de_query_active_etw", [ctypes.c_char_p, ctypes.c_int]),
             ("de_capture_etw_burst", [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]),
+            ("de_enum_process_modules", [ctypes.POINTER(ctypes.c_uint32), ctypes.c_int, ctypes.c_char_p, ctypes.c_int]),
+            ("de_verify_signatures", [ctypes.c_wchar_p, ctypes.c_char_p, ctypes.c_int]),
         ):
             fn = getattr(lib, sym, None)
             if fn is not None:
@@ -174,3 +176,45 @@ def capture_etw_burst(duration_ms: int = 1500) -> Optional[List[Dict[str, Any]]]
         return json.loads(buf.value.decode("utf-8", "replace"))
     except json.JSONDecodeError:
         return None
+
+
+def enum_process_modules(pids: List[int]) -> Optional[List[Dict[str, Any]]]:
+    lib = load_native()
+    fn = getattr(lib, "de_enum_process_modules", None) if lib else None
+    if fn is None or not pids:
+        return None
+    out: List[Dict[str, Any]] = []
+    # Batch 5 PIDs at a time so JSON output stays well inside 1 MB buffer
+    for i in range(0, len(pids), 5):
+        chunk = [int(p) for p in pids[i : i + 5]]
+        arr = (ctypes.c_uint32 * len(chunk))(*chunk)
+        buf = ctypes.create_string_buffer(1024 * 1024)
+        rc = fn(arr, len(chunk), buf, len(buf))
+        if rc < 0:
+            return None
+        try:
+            out.extend(json.loads(buf.value.decode("utf-8", "replace")))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def verify_signatures_native(paths: List[str]) -> Optional[List[Dict[str, Any]]]:
+    lib = load_native()
+    fn = getattr(lib, "de_verify_signatures", None) if lib else None
+    if fn is None or not paths:
+        return None
+    out: List[Dict[str, Any]] = []
+    for i in range(0, len(paths), 40):
+        chunk = [str(p).strip() for p in paths[i : i + 40] if str(p).strip()]
+        if not chunk:
+            continue
+        buf = ctypes.create_string_buffer(256 * 1024)
+        rc = fn("\n".join(chunk), buf, len(buf))
+        if rc < 0:
+            return None
+        try:
+            out.extend(json.loads(buf.value.decode("utf-8", "replace")))
+        except json.JSONDecodeError:
+            continue
+    return out

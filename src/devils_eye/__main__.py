@@ -190,6 +190,14 @@ def cmd_oneclick(elevated_declined: bool = False) -> int:
 def main(argv=None) -> int:
     import os
 
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if reconf is not None:
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     parser = argparse.ArgumentParser(prog="devils-eye", description=f"{APP_NAME} — defensive Windows integrity monitor")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     parser.add_argument("--no-elevate", action="store_true", help="do not request UAC elevation on double-click")
