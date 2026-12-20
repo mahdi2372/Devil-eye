@@ -20,6 +20,7 @@ from typing import Dict, List, Optional
 from ..collectors.forensic_parsers import format_iso
 from ..core.config import Policy
 from ..core.models import Indicator
+from .exporter import compute_report_seal
 
 VERDICT_COLOR = {
     "CLEAN": ("#22c55e", "rgba(34,197,94,.25)"),
@@ -47,6 +48,9 @@ class ReportBuilder:
         out_dir = self.workspace / "reports"
         out_dir.mkdir(parents=True, exist_ok=True)
         payload = self._payload(session, snapshot, indicators, scoring, groups, store)
+        chain_head = str(((payload.get("kernel_posture") or {}).get("tamper_chain") or {}).get("chain_head") or "")
+        secret = str(self.policy.get("tournament_secret") or "")
+        payload["report_seal"] = compute_report_seal(payload, chain_head=chain_head, secret=secret)
         json_path = out_dir / f"report-{session.scan_id}.json"
         json_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
         html_path = out_dir / f"report-{session.scan_id}.html"
@@ -129,6 +133,7 @@ class ReportBuilder:
             "installed_software": self._installed_software(snapshot),
             "usb_devices": self._usb_devices(snapshot),
             "firewall_rules": self._firewall_rules(snapshot),
+            "deep_forensics": self._deep_forensics_summary(snapshot),
             "tournament_summary": self._tournament_summary(session, snapshot, processes, active),
             "drivers": [
                 {"name": ev.data.get("name"), "path": ev.data.get("image_path"),
@@ -213,12 +218,12 @@ class ReportBuilder:
               <h3>{esc(i["title"])}</h3>
               <p class="muted">{esc(i["description"])}</p>
               <div class="ind-meta">
-                <span title="Where">📍 {esc(i["location"] or i["process_path"] or "host-wide")}</span>
-                <span title="Evidence">🔗 {len(i["evidence_ids"])} evidence item{"" if len(i["evidence_ids"]) == 1 else "s"}</span>
-                <span title="Severity">⚡ severity {float(i["severity"]):.1f}/10</span>
+                <span title="Where">Target: {esc(i["location"] or i["process_path"] or "host-wide")}</span>
+                <span title="Evidence">Evidence: {len(i["evidence_ids"])} item{"" if len(i["evidence_ids"]) == 1 else "s"}</span>
+                <span title="Severity">Severity: {float(i["severity"]):.1f}/10</span>
               </div>
             </div>''')
-        indicators_html = "".join(cards) or '<div class="card"><p class="muted">No suspicious indicators — everything inspected checked out. 😇</p></div>'
+        indicators_html = "".join(cards) or '<div class="card"><p class="muted">No suspicious indicators — everything inspected checked out cleanly.</p></div>'
 
         # --- tables ---------------------------------------------------------
         def table(headers: List[str], rows: List[List[str]], empty: str = "none") -> str:
@@ -229,7 +234,7 @@ class ReportBuilder:
                     "</tr></thead><tbody>" + body + "</tbody></table>")
 
         sig_rows = [
-            [s["path"], s["status"], s["publisher"] or "—", "✅" if s["chain_valid"] else "❌"]
+            [s["path"], s["status"], s["publisher"] or "—", "Valid" if s["chain_valid"] else "Failed"]
             for s in p["signatures"]
         ]
         tp_rows = [
@@ -282,9 +287,23 @@ class ReportBuilder:
             [n["pid"], n["process"], n["remote"], n["state"]] for n in p["network"]
         ]
         tel_rows = [
-            [a["name"], ("✅ available" if a["available"] else "❌ unavailable"), a["reason"]]
+            [a["name"], ("Available" if a["available"] else "Unavailable"), a["reason"]]
             for a in p["telemetry_availability"]
         ]
+        df = p.get("deep_forensics") or {}
+        ram_rows = [
+            [r.get("process_name", ""), r.get("pid", ""), r.get("pattern", ""), r.get("addr", ""), r.get("context", "")[:100]]
+            for r in df.get("ram_string_hits", [])
+        ]
+        hook_rows = [
+            [h.get("process_name", ""), h.get("module", ""), h.get("hook_kind", ""), h.get("addr", ""), h.get("detail", "")]
+            for h in df.get("module_hooks", [])
+        ]
+        mft_rows = [
+            [m.get("kind", ""), m.get("path", ""), m.get("detail", "")]
+            for m in df.get("ntfs_anomalies", [])
+        ]
+        seal = p.get("report_seal") or {}
         sup_rows = [
             [s["rule"], s["title"], s["reason"]] for s in p["suppressed_indicators"]
         ]
@@ -475,8 +494,11 @@ footer {{
   <b>Elevated Admin:</b> {esc(str(tsum.get("elevated")))} ·
   <b>Running Emulators:</b> {esc(", ".join(tsum.get("running_emulators") or []) or "none")} ·
   <b>Panel / KeyAuth / DLL Hits:</b> {esc(str(tsum.get("panel_or_keyauth_hits", 0)))} ·
-  <b>Kernel / BYOVD Hits:</b> {esc(str(tsum.get("kernel_or_byovd_hits", 0)))} ·
-  <b>Deleted / Wipe Traces:</b> {esc(str(tsum.get("deleted_or_wipe_hits", 0)))}
+  <b>RAM / Hook Hits:</b> {esc(str(tsum.get("ram_or_hook_hits", 0)))} ·
+  <b>Kernel / BYOVD / Driver Hits:</b> {esc(str(tsum.get("kernel_or_byovd_hits", 0)))} ·
+  <b>Deleted / Wipe / Clock Traces:</b> {esc(str(tsum.get("deleted_or_wipe_hits", 0)))}<br>
+  <b>Report Seal ({esc(str(seal.get("algorithm") or "SHA256-CHAIN"))}):</b> <code>{esc(str(seal.get("fingerprint") or "UNSEALED"))}</code> ·
+  <b>Chain Head:</b> <code>{esc(str(seal.get("chain_head") or "")[:16])}</code>
 </p></div>
 
 <h2>PC Day-1 Baseline &amp; Identity</h2>
@@ -549,6 +571,19 @@ footer {{
   head <code>{esc(str((kp.get("tamper_chain") or {}).get("chain_head", ""))[:16])}…</code>)
 </p></div>
 
+<h2>Process RAM String Hits &amp; Module .text Hooks (v0.6.0 Native C++)</h2>
+{table(["Process", "PID", "Matched Pattern", "Address", "RAM Context"], ram_rows, "no cheat/panel string hits in process RAM")}
+{table(["Process", "Module", "Anomaly Kind", "Address", "Detail"], hook_rows, "no inline hooks or reflective PEs detected")}
+
+<h2>NTFS $MFT Timestomping, ADS, Clock Tamper &amp; ETW Health</h2>
+<div class="card"><p style="margin:0">
+  <b>ETW Active Sessions:</b> {esc(str((df.get("etw_health") or {}).get("active_count", "n/a")))} ·
+  <b>Missing Expected AutoLoggers:</b> {esc(", ".join((df.get("etw_health") or {}).get("missing_expected") or []) or "none")} ·
+  <b>Clock Tamper Jumps:</b> {esc(str(len(df.get("clock_jumps") or [])))} ·
+  <b>MitM Proxy / Root CA Flags:</b> {esc(str(len(df.get("mitm_flags") or [])))}
+</p></div>
+{table(["Type", "Path", "Detail"], mft_rows, "no NTFS timestomp, hidden stream, or cheat Zone.Identifier findings")}
+
 <h2>Drivers &amp; Minifilters</h2>
 {table(["Name", "Path", "State", "Signature"], drv_rows, "no drivers captured")}
 {table(["Minifilter", "Altitude", "Instances", "Frame"], mf_rows, "no minifilters captured")}
@@ -576,13 +611,56 @@ footer {{
 </div></body></html>'''
 
     @staticmethod
+    def _deep_forensics_summary(snapshot) -> Dict:
+        ram_hits = []
+        hooks = []
+        ntfs_anoms = []
+        clock_jumps = []
+        mitm_flags = []
+        etw_health = {}
+        for ev in snapshot.defender:
+            d = ev.data
+            comp = d.get("component") or ""
+            if comp == "ram_string_hit":
+                ram_hits.append(d)
+            elif comp == "module_hook_or_reflective":
+                hooks.append(d)
+            elif comp == "ntfs_timestomp":
+                ntfs_anoms.append({"kind": "MFT Timestomp", "path": d.get("path", ""), "detail": f"$SI={d.get('si_create_ft')} < $FN={d.get('fn_create_ft')}"})
+            elif comp == "ntfs_ads":
+                ntfs_anoms.append({"kind": "Hidden ADS", "path": d.get("path", ""), "detail": ", ".join(d.get("streams") or [])})
+            elif comp == "clock_tamper":
+                clock_jumps.append(d)
+            elif comp in ("mitm_proxy", "mitm_cert"):
+                mitm_flags.append(d)
+            elif comp == "etw_session_health":
+                etw_health = d
+        for art in snapshot.artifacts:
+            d = art.data
+            if d.get("artifact") == "zone_identifier" and d.get("cheat_host_url"):
+                ntfs_anoms.append({
+                    "kind": "Zone.Identifier",
+                    "path": d.get("path", ""),
+                    "detail": d.get("host_url") or d.get("referrer_url") or f"ZoneId={d.get('zone_id')}",
+                })
+        return {
+            "ram_string_hits": ram_hits[:120],
+            "module_hooks": hooks[:80],
+            "ntfs_anomalies": ntfs_anoms[:120],
+            "clock_jumps": clock_jumps[:50],
+            "mitm_flags": mitm_flags[:30],
+            "etw_health": etw_health,
+        }
+
+    @staticmethod
     def _tournament_summary(session, snapshot, processes, active_indicators) -> Dict:
         verdict_lvl = session.verdict.level if session.verdict else "CLEAN"
         status = "FAIL" if verdict_lvl in ("HIGH RISK", "CRITICAL") else "REVIEW" if verdict_lvl == "SUSPICIOUS" else "PASS"
         emus = sorted({p.name for p in processes if p.protected})
         panel_hits = sum(1 for i in active_indicators if i.rule_id in ("DE-PE-001", "DE-PE-002", "DE-AUTH-001", "DE-FF-001", "DE-FF-002", "DE-MOD-001", "DE-MOD-004", "DE-MEM-003", "DE-SIG-002"))
-        kernel_hits = sum(1 for i in active_indicators if i.rule_id.startswith("DE-KRN-") or i.rule_id == "DE-DRV-001")
-        wipe_hits = sum(1 for i in active_indicators if i.rule_id in ("DE-FILE-002", "DE-USN-001", "DE-FOR-001", "DE-TEL-004"))
+        ram_or_hook_hits = sum(1 for i in active_indicators if i.rule_id in ("DE-MEM-001", "DE-MEM-002", "DE-MEM-003", "DE-MEM-004", "DE-MEM-005"))
+        kernel_hits = sum(1 for i in active_indicators if i.rule_id.startswith("DE-KRN-") or i.rule_id in ("DE-DRV-001", "DE-MAC-002"))
+        wipe_hits = sum(1 for i in active_indicators if i.rule_id in ("DE-FILE-002", "DE-FILE-003", "DE-USN-001", "DE-FOR-001", "DE-FOR-002", "DE-FOR-003", "DE-ETW-001", "DE-TEL-004"))
         elevated = snapshot.system[0].data.get("elevated") if snapshot.system else None
         return {
             "status": status,
@@ -591,6 +669,7 @@ footer {{
             "elevated": elevated,
             "running_emulators": emus,
             "panel_or_keyauth_hits": panel_hits,
+            "ram_or_hook_hits": ram_or_hook_hits,
             "kernel_or_byovd_hits": kernel_hits,
             "deleted_or_wipe_hits": wipe_hits,
         }
@@ -709,12 +788,13 @@ footer {{
         for art in snapshot.artifacts:
             d = art.data
             akind = d.get("artifact") or ""
-            if akind in ("prefetch", "bam", "userassist", "shimcache", "muicache", "amcache", "usn_journal"):
+            if akind in ("prefetch", "bam", "userassist", "shimcache", "muicache", "amcache", "usn_journal", "pca", "srum"):
                 exists = d.get("exists_on_disk")
                 ts_iso = d.get("last_run_iso") or d.get("last_modified_iso") or d.get("ts_iso") or ""
                 detail = d.get("path") or d.get("name") or f"run_count={d.get('run_count', 0)}"
                 if akind == "usn_journal":
-                    detail = f"drive={d.get('drive')}: deleted={d.get('deleted')} created={d.get('created')}"
+                    old_n = f" (old={d.get('old_name')})" if d.get("old_name") else ""
+                    detail = f"drive={d.get('drive')}: deleted={d.get('deleted')} created={d.get('created')}{old_n}"
                 if ts_iso:
                     detail = f"{detail} ({ts_iso})"
                 rows.append({
@@ -789,6 +869,12 @@ footer {{
                 add(d.get("last_seen_ts"), "USB Storage", "USBSTOR",
                     f"USB device: {d.get('device')} [serial {d.get('serial')}]",
                     d.get("last_seen_iso") or "")
+            elif ak == "setupapi_usb" and (d.get("ts") or d.get("ts_iso")):
+                add(d.get("ts"), "USB Plug-In", "SetupAPI",
+                    f"USB installed: {d.get('device')}", d.get("ts_iso") or "")
+            elif ak == "pca" and (d.get("ts") or d.get("ts_iso")):
+                add(d.get("ts"), "Execution (PCA)", d.get("source_file") or "PCA",
+                    f"{d.get('path')} (exists={d.get('exists_on_disk')})", d.get("ts_iso") or "")
             elif ak == "browser_download" and d.get("ts"):
                 add(d.get("ts"), "Download", f"Browser ({d.get('browser')})",
                     f"{d.get('path')} ← {d.get('url')} (exists={d.get('exists_on_disk')})",
@@ -861,7 +947,7 @@ footer {{
                     "item": d.get("executable") or "",
                     "detail": f"{d.get('path')} ({d.get('size')} bytes)",
                 })
-            elif ak in ("bam", "userassist", "shimcache", "muicache", "browser_download", "recent_lnk", "amcache") and d.get("exists_on_disk") is False:
+            elif ak in ("bam", "userassist", "shimcache", "muicache", "browser_download", "recent_lnk", "amcache", "pca", "srum") and d.get("exists_on_disk") is False:
                 rows.append({
                     "time_iso": d.get("last_run_iso") or d.get("last_modified_iso") or d.get("ts_iso") or "—",
                     "source": f"{ak.upper()} (deleted)",
@@ -910,14 +996,15 @@ footer {{
                     "detail": d.get("command") or "",
                     "on_disk": "—",
                 })
-            elif ak in ("recent_lnk", "comdlg_mru"):
+            elif ak in ("recent_lnk", "comdlg_mru", "zone_identifier"):
                 ex = d.get("exists_on_disk")
+                det = d.get("host_url") or d.get("path") or ""
                 rows.append({
                     "time_iso": d.get("ts_iso") or "—",
-                    "source": d.get("subsource") or ak,
+                    "source": "Zone.Identifier" if ak == "zone_identifier" else (d.get("subsource") or ak),
                     "item": d.get("executable") or "",
-                    "detail": d.get("path") or "",
-                    "on_disk": "Yes" if ex is True else "No (deleted)" if ex is False else "Unknown",
+                    "detail": f"{d.get('path')} | {det}" if ak == "zone_identifier" else det,
+                    "on_disk": "Yes" if ex is True else "No (deleted)" if ex is False else ("Zone " + str(d.get("zone_id") or "") if ak == "zone_identifier" else "Unknown"),
                 })
         return rows[:300]
 
@@ -939,7 +1026,7 @@ footer {{
 
     @staticmethod
     def _usb_devices(snapshot) -> List[Dict]:
-        return [
+        rows = [
             {
                 "device": a.data.get("device") or "",
                 "serial": a.data.get("serial") or "",
@@ -947,6 +1034,15 @@ footer {{
             }
             for a in snapshot.artifacts if a.data.get("artifact") == "usb_device"
         ]
+        for a in snapshot.artifacts:
+            if a.data.get("artifact") == "setupapi_usb":
+                rows.append({
+                    "device": f"[SetupAPI] {a.data.get('device') or ''}",
+                    "serial": "plug-in log",
+                    "last_seen_iso": a.data.get("ts_iso") or "",
+                })
+        rows.sort(key=lambda r: r.get("last_seen_iso") or "", reverse=True)
+        return rows[:250]
 
     @staticmethod
     def _firewall_rules(snapshot) -> List[Dict]:

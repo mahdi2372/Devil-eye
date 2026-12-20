@@ -13,6 +13,7 @@ Inspects a mounted offline Windows volume or triage directory read-only
 
 from __future__ import annotations
 
+import ntpath
 import os
 from pathlib import Path
 from typing import List
@@ -20,6 +21,12 @@ from typing import List
 from ..core.models import CollectorResult, Evidence, TelemetryAvailability
 from .artifacts import ArtifactCollector
 from .base import Collector, PipelineContext
+from .deep_forensics import (
+    parse_pca_app_launch,
+    parse_pca_general_db,
+    parse_setupapi_usb,
+    parse_srum_strings,
+)
 from .forensic_parsers import format_iso, parse_recycle_bin_i, parse_shimcache
 from .helpers import expand_windows_path, hash_file
 from .pe_inspect import inspect_pe
@@ -306,11 +313,55 @@ class OfflineImageCollector(Collector):
             except OSError:
                 pass
 
+        # Offline PCA, SetupAPI USB & SRUDB.dat
+        pca_dic = win / "appcompat" / "pca" / "PcaAppLaunchDic.txt"
+        if pca_dic.is_file():
+            try:
+                for row in parse_pca_app_launch(pca_dic.read_text(encoding="utf-8", errors="replace"))[-300:]:
+                    r.evidences.append(
+                        Evidence(kind="artifact", source="OfflinePCA", collector=self.name,
+                                 process_path=row["path"], ts=row.get("ts") or 0.0, data=row)
+                    )
+            except OSError:
+                pass
+        pca_db = win / "appcompat" / "pca" / "PcaGeneralDb0.txt"
+        if pca_db.is_file():
+            try:
+                for row in parse_pca_general_db(pca_db.read_bytes())[-200:]:
+                    r.evidences.append(
+                        Evidence(kind="artifact", source="OfflinePCA", collector=self.name,
+                                 process_path=row["path"], ts=row.get("ts") or 0.0, data=row)
+                    )
+            except OSError:
+                pass
+        setupapi = win / "INF" / "setupapi.dev.log"
+        if setupapi.is_file():
+            try:
+                for ev in parse_setupapi_usb(setupapi.read_text(encoding="utf-8", errors="replace")):
+                    r.evidences.append(
+                        Evidence(kind="artifact", source="OfflineSetupAPI", collector=self.name,
+                                 ts=ev.get("ts") or 0.0, data=ev)
+                    )
+            except OSError:
+                pass
+        srum = win / "System32" / "sru" / "SRUDB.dat"
+        if srum.is_file():
+            try:
+                for sp in parse_srum_strings(srum.read_bytes()[:12 * 1024 * 1024], limit=120):
+                    r.evidences.append(
+                        Evidence(kind="artifact", source="OfflineSRUM", collector=self.name,
+                                 process_path=sp,
+                                 data={"artifact": "srum", "path": sp, "executable": ntpath.basename(sp), "exists_on_disk": None})
+                    )
+            except OSError:
+                pass
+
         for rel in (
             "appcompat/Programs/Amcache.hve",
             "System32/config/SYSTEM",
             "System32/config/SOFTWARE",
             "System32/config/SAM",
+            "System32/sru/SRUDB.dat",
         ):
             p = win / rel
             if p.is_file():

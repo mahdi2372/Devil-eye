@@ -10,6 +10,7 @@ from typing import List
 from .adb_emulator import AdbEmulatorCollector
 from .artifacts import ArtifactCollector
 from .base import Collector
+from .deep_forensics import DeepForensicsCollector
 from .defender import DefenderCollector
 from .drivers import DriverCollector
 from .etw import EtwCollector
@@ -51,5 +52,6 @@ def all_collectors() -> List[Collector]:
         EtwCollector(),
         ArtifactCollector(),
         ForensicTimelineCollector(),
+        DeepForensicsCollector(),
         AdbEmulatorCollector(),
     ]

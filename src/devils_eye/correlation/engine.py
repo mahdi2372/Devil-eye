@@ -118,7 +118,8 @@ class CorrelationEngine:
             if akind in (
                 "prefetch", "bam", "userassist", "staged_binary",
                 "shimcache", "muicache", "recycle_bin", "browser_download",
-                "recent_lnk", "comdlg_mru", "amcache", "usn_journal", "macro_script",
+                "recent_lnk", "comdlg_mru", "run_mru", "amcache", "usn_journal",
+                "macro_script", "pca", "srum", "zone_identifier", "macro_suite_dir",
             ) and tkey:
                 add(tkey, f"artifact:{akind}")
         for df in snapshot.defender:
@@ -129,8 +130,13 @@ class CorrelationEngine:
                 add(view.key if view else dpath, f"defender:{comp}")
             elif comp in ("boot_config", "uefi_secure_boot", "code_integrity_hvci_elam", "cross_view_process"):
                 add((df.process_path or comp).lower(), f"kernel_telemetry:{comp}")
-            elif comp in ("live_handle_access", "threat_intel_hit", "macro_tool"):
-                tpath = (df.data.get("source_path") or df.data.get("path") or df.process_path or "").lower()
+            elif comp in (
+                "live_handle_access", "threat_intel_hit", "macro_tool",
+                "ram_string_hit", "module_hook_or_reflective",
+                "ntfs_timestomp", "ntfs_ads", "clock_tamper",
+                "etw_session_health", "mitm_proxy", "mitm_cert", "scan_tamper_watchdog",
+            ):
+                tpath = (df.data.get("source_path") or df.data.get("process_path") or df.data.get("path") or df.process_path or comp).lower()
                 view = snapshot.find_process_by_path(tpath)
                 add(view.key if view else tpath, f"telemetry:{comp}")
         return m

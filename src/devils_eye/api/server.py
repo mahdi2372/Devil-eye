@@ -33,7 +33,7 @@ class DashboardState:
         return self.sessions[-1] if self.sessions else None
 
     def run_scan(self, mode: str = "scan", adb_check: Optional[bool] = None,
-                 threat_intel: Optional[bool] = None):
+                 threat_intel: Optional[bool] = None, etw: Optional[bool] = None):
         with self.lock:
             if self.running:
                 return None
@@ -43,6 +43,8 @@ class DashboardState:
                 self.orchestrator.policy.raw["adb_check"] = bool(adb_check)
             if threat_intel is not None:
                 self.orchestrator.policy.raw["threat_intel_enabled"] = bool(threat_intel)
+            if etw is not None:
+                self.orchestrator.policy.raw["etw_enabled"] = bool(etw)
             session = self.orchestrator.run(mode=mode)
             self.sessions.append(session)
             return session
@@ -151,6 +153,14 @@ def make_handler(state: DashboardState):
                     return self._json({"error": "no report yet"}, 404)
                 if p == "/api/chain":
                     return self._json(store.verify_integrity_chain(scan_id or None))
+                if p == "/api/seal":
+                    if state.latest and state.latest.report_paths:
+                        rjson = next((x for x in state.latest.report_paths if x.endswith(".json")), "")
+                        if rjson:
+                            from ..reporting.exporter import verify_report_file
+                            secret = str(state.orchestrator.policy.get("tournament_secret") or "")
+                            return self._json(verify_report_file(Path(rjson), secret=secret, db_path=state.orchestrator.store.path))
+                    return self._json({"error": "no report yet"}, 404)
                 if p == "/api/export":
                     if state.latest and len(state.latest.report_paths) >= 2:
                         from ..reporting.exporter import export_forensic_bundle
@@ -190,18 +200,23 @@ def make_handler(state: DashboardState):
             url = urlparse(self.path)
             if url.path == "/api/scan":
                 length = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(length) if length else b"{}"
+                if length > 65536:
+                    return self._json({"error": "payload too large"}, 413)
+                body = self.rfile.read(length) if length > 0 else b"{}"
                 try:
                     payload = json.loads(body or b"{}")
                 except json.JSONDecodeError:
                     payload = {}
-                mode = payload.get("mode", "scan")
+                mode = str(payload.get("mode", "scan"))
+                if mode not in ("scan", "forensic", "monitor"):
+                    mode = "scan"
                 adb_check = payload.get("adb_check")
                 threat_intel = payload.get("threat_intel")
+                etw = payload.get("etw")
                 if state.running:
                     return self._json({"error": "scan already running"}, 409)
                 thread = threading.Thread(
-                    target=state.run_scan, args=(mode, adb_check, threat_intel), daemon=True
+                    target=state.run_scan, args=(mode, adb_check, threat_intel, etw), daemon=True
                 )
                 thread.start()
                 return self._json({"started": True, "mode": mode})

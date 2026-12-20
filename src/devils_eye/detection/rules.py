@@ -1460,19 +1460,28 @@ def usn_journal_suspicious(snap: HostSnapshot, policy: Policy) -> List[Indicator
         if not name:
             continue
         deleted = bool(art.data.get("deleted"))
-        sus_name = bool(SUSPICIOUS_TOOL_NAME_RE.search(name) or HWID_SPOOFER_RE.search(name) or MACRO_TOOL_RE.search(name))
-        if not sus_name and not (deleted and name.lower().endswith((".pf", ".sys"))):
+        truncated = bool(art.data.get("truncated"))
+        old_name = art.data.get("old_name") or ""
+        sus_name = bool(
+            SUSPICIOUS_TOOL_NAME_RE.search(name)
+            or SUSPICIOUS_TOOL_NAME_RE.search(old_name)
+            or HWID_SPOOFER_RE.search(name)
+            or HWID_SPOOFER_RE.search(old_name)
+            or MACRO_TOOL_RE.search(name)
+        )
+        if not sus_name and not ((deleted or truncated) and name.lower().endswith((".pf", ".sys"))):
             continue
-        key = f"{name.lower()}:{deleted}"
+        key = f"{name.lower()}:{old_name.lower()}:{deleted}:{truncated}"
         if key in seen:
             continue
         seen.add(key)
-        action = "deleted" if deleted else "created/renamed"
+        action = "deleted" if deleted else ("truncated" if truncated else ("renamed" if old_name else "created/renamed"))
+        label = f"{old_name} -> {name}" if old_name else name
         out.append(_mk(
-            f"USN Journal ({action}): {name}",
-            f"Volume {art.data.get('drive')}: USN recorded {action} for '{name}' at {art.data.get('ts_iso') or 'unknown'}.",
-            name, [art.id], location=f"{art.data.get('drive')}:\\{name}",
-            confidence=0.85 if sus_name else 0.75,
+            f"USN Journal ({action}): {label}",
+            f"Volume {art.data.get('drive')}: USN recorded {action} for '{label}' at {art.data.get('ts_iso') or 'unknown'}.",
+            old_name or name, [art.id], location=f"{art.data.get('drive')}:\\{name}",
+            confidence=0.88 if (sus_name and old_name) else (0.85 if sus_name else 0.75),
         ))
     return out
 
@@ -1608,7 +1617,7 @@ def hwid_spoofer_detected(snap: HostSnapshot, policy: Policy) -> List[Indicator]
             ))
     for art in snap.artifacts:
         ak = art.data.get("artifact") or ""
-        if ak in ("prefetch", "bam", "userassist", "shimcache", "muicache", "recycle_bin", "browser_download", "amcache"):
+        if ak in ("prefetch", "bam", "userassist", "shimcache", "muicache", "recycle_bin", "browser_download", "amcache", "pca", "srum"):
             txt = f"{art.data.get('path') or ''} {art.data.get('executable') or ''}"
             if HWID_SPOOFER_RE.search(txt):
                 low = txt.strip().lower()
@@ -1699,7 +1708,8 @@ def forensic_deleted_or_cheat_trace(snap: HostSnapshot, policy: Policy) -> List[
     seen = set()
     exec_artifacts = {
         "prefetch", "bam", "userassist", "shimcache", "muicache",
-        "recycle_bin", "browser_download", "recent_lnk", "comdlg_mru", "run_mru", "amcache",
+        "recycle_bin", "browser_download", "recent_lnk", "comdlg_mru",
+        "run_mru", "amcache", "pca", "srum",
     }
     for art in snap.artifacts:
         akind = art.data.get("artifact") or ""
@@ -1729,4 +1739,303 @@ def forensic_deleted_or_cheat_trace(snap: HostSnapshot, policy: Policy) -> List[
             apath or exe, [art.id], location=apath or exe,
             confidence=0.88 if (name_hit and deleted_staged) else 0.8,
         ))
+    return out
+
+
+# ==========================================================================
+# v0.6.0 Deep RAM Strings, .text Hooks, MFT/ADS, Input Filters, Clock & ETW
+# ==========================================================================
+
+INPUT_FILTER_CLASS_GUIDS = (
+    "{4d36e96f-e325-11ce-bfc1-08002be10318}",  # Mouse
+    "{4d36e96b-e325-11ce-bfc1-08002be10318}",  # Keyboard
+)
+STANDARD_INPUT_FILTERS = {"mouclass", "kbdclass", "mouhid", "kbdhid", "i8042prt", "vmbushid"}
+SUSPICIOUS_INPUT_FILTER_RE = re.compile(
+    r"(interception|rewasd|vmulti|rawaccel|hidusbf|autofire|recoil|macro|xmouse|clicker)", re.I
+)
+
+
+@rule(
+    "DE-MEM-004", "Process RAM contains cheat, panel, or KeyAuth string trace",
+    "memory_integrity", 8.5, 0.88,
+    what="Read-only virtual memory scan across Windows service hosts (PcaSvc/DPS/Dnscache), explorer.exe, or emulator RAM matched known cheat/panel/KeyAuth strings.",
+    where="Process committed virtual memory (ReadProcessMemory via DevilsEyeNative.dll).",
+    evidence="Process RAM match (PID, service tag, matched pattern, surrounding snippet).",
+    risk="Critical: proves execution or auth contact even after the cheat binary was Shift+Deleted from disk.",
+)
+def process_ram_cheat_strings(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for ev in snap.defender:
+        if ev.data.get("component") != "ram_string_hit":
+            continue
+        pid = ev.data.get("pid")
+        pat = ev.data.get("pattern") or ""
+        pname = ev.data.get("process_name") or ev.data.get("service_tag") or str(pid)
+        key = f"{pid}:{pat.lower()}"
+        if key in seen or not pat:
+            continue
+        seen.add(key)
+        ppath = ev.data.get("process_path") or pname
+        view = snap.find_process_by_path(ppath)
+        out.append(_mk(
+            f"RAM string trace in {pname}: '{pat}'",
+            f"Memory at {ev.data.get('addr')} ({ev.data.get('encoding')}) matched '{pat}': \"{ev.data.get('context', '')[:120]}\".",
+            view or ppath, [ev.id], location=f"pid={pid} {ev.data.get('addr') or ''}",
+            confidence=0.88, include_publisher=False,
+        ))
+    return out
+
+
+@rule(
+    "DE-MEM-005", "In-memory .text inline hook or reflective manual-mapped PE detected",
+    "memory_integrity", 9.0, 0.92,
+    what="An exported API prologue in memory (ntdll/kernel32/user32/ws2_32) is patched with a detour jump compared to disk, or an executable private region starts with an unbacked MZ/PE header.",
+    where="Protected game/emulator virtual memory & mapped DLL exports.",
+    evidence="Native disk-vs-RAM export prologue diff or unbacked MZ/PE region metadata.",
+    risk="Critical: direct indicator of active API hooking or manual-mapped DLL injection.",
+)
+def module_hook_or_reflective_pe(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "module_hook_or_reflective":
+            continue
+        pid = ev.data.get("pid")
+        pname = ev.data.get("process_name") or str(pid)
+        ppath = ev.data.get("process_path") or pname
+        view = snap.find_process_by_path(ppath)
+        kind = ev.data.get("hook_kind") or "hook"
+        mod = ev.data.get("module") or "MEM_PRIVATE"
+        out.append(_mk(
+            f"{kind} in {pname} ({mod})",
+            ev.data.get("detail") or f"In-memory code anomaly at {ev.data.get('addr')}.",
+            view or ppath, [ev.id], location=f"{mod}@{ev.data.get('addr') or ''}",
+            confidence=0.92,
+        ))
+    return out
+
+
+@rule(
+    "DE-FILE-003", "NTFS $MFT timestomping detected ($SI vs $FILE_NAME mismatch)",
+    "file_integrity", 8.5, 0.9,
+    what="A binary's NTFS $STANDARD_INFORMATION creation timestamp is significantly older than its kernel-maintained $FILE_NAME attribute.",
+    where="NTFS Master File Table record (FSCTL_GET_NTFS_FILE_RECORD).",
+    evidence="MFT $SI vs $FN FILETIME comparison from DevilsEyeNative.dll.",
+    risk="High: deliberately backdating file timestamps is an anti-forensic technique used to hide recent cheat drops.",
+)
+def ntfs_mft_timestomping(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for ev in snap.defender:
+        if ev.data.get("component") != "ntfs_timestomp":
+            continue
+        p = ev.data.get("path") or ev.process_path or ""
+        if not p or p.lower() in seen:
+            continue
+        seen.add(p.lower())
+        view = snap.find_process_by_path(p)
+        out.append(_mk(
+            f"NTFS timestomping: {ntpath.basename(p)}",
+            f"'{p}' has $STANDARD_INFORMATION older than $FILE_NAME ($SI={ev.data.get('si_create_ft')}, $FN={ev.data.get('fn_create_ft')}).",
+            view or p, [ev.id], location=p, confidence=0.9,
+        ))
+    return out
+
+
+@rule(
+    "DE-FILE-004", "Suspicious NTFS Alternate Data Stream or cheat-host Zone.Identifier",
+    "file_integrity", 6.5, 0.82,
+    what="A user binary carries a non-standard hidden NTFS Alternate Data Stream or a Zone.Identifier proving download from Discord/Mega/MediaFire/Telegram or a cheat domain.",
+    where="NTFS Alternate Data Streams (:Zone.Identifier / FindFirstStreamW).",
+    evidence="Stream list or HostUrl/ReferrerUrl metadata.",
+    risk="Medium-high: proves external cheat-hosting download source or hidden NTFS stream payload.",
+)
+def ntfs_ads_and_zone_origin(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for ev in snap.defender:
+        if ev.data.get("component") != "ntfs_ads":
+            continue
+        p = ev.data.get("path") or ev.process_path or ""
+        streams = ev.data.get("streams") or []
+        if not p or not streams or p.lower() in seen:
+            continue
+        seen.add(p.lower())
+        out.append(_mk(
+            f"Hidden NTFS stream(s) on {ntpath.basename(p)}",
+            f"'{p}' contains non-standard NTFS stream(s): {', '.join(streams)}.",
+            snap.find_process_by_path(p) or p, [ev.id], location=p, confidence=0.85,
+        ))
+    for art in snap.artifacts:
+        if art.data.get("artifact") != "zone_identifier":
+            continue
+        p = art.data.get("path") or ""
+        if not p or p.lower() in seen:
+            continue
+        if art.data.get("cheat_host_url") and (
+            SUSPICIOUS_TOOL_NAME_RE.search(p)
+            or _in_writable_shared(p)
+            or _in_user_drop_dir(p)
+        ):
+            view = snap.find_process_by_path(p)
+            if view and view.signed is True:
+                continue
+            seen.add(p.lower())
+            url = art.data.get("host_url") or art.data.get("referrer_url") or ""
+            out.append(_mk(
+                f"Mark-of-the-Web download origin: {ntpath.basename(p)}",
+                f"'{p}' Zone.Identifier HostUrl='{url[:180]}'.",
+                view or p, [art.id], location=p, confidence=0.8,
+            ))
+    return out
+
+
+@rule(
+    "DE-FOR-002", "System clock backdating or time-tampering jump detected",
+    "telemetry", 8.0, 0.85,
+    what="Kernel-General Event ID 1 or USN Journal sequence timestamps show large backward/forward system clock jumps.",
+    where="Windows System Event Log (Kernel-General EID 1) + NTFS USN sequence.",
+    evidence="OldTime -> NewTime delta or non-monotonic USN sequence telemetry.",
+    risk="High: turning the Windows clock back hides recent cheat runs behind fake old dates.",
+)
+def system_clock_tampering(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "clock_tamper":
+            continue
+        direction = ev.data.get("direction") or "shift"
+        if direction == "usn_non_monotonic":
+            out.append(_mk(
+                f"USN sequence clock anomaly on {ev.data.get('drive')}:",
+                f"Observed {ev.data.get('jumps')} backward timestamp jumps inside recent USN Journal records.",
+                "SystemClockTamper", [ev.id], location=f"USN:{ev.data.get('drive')}:", confidence=0.82,
+            ))
+        else:
+            out.append(_mk(
+                f"System clock {direction} jump ({ev.data.get('delta_seconds')}s)",
+                f"Clock changed from {ev.data.get('old_iso')} to {ev.data.get('new_iso')}.",
+                "SystemClockTamper", [ev.id], location="Kernel-General:EID1",
+                confidence=0.9 if direction == "backward" else 0.78,
+            ))
+    return out
+
+
+@rule(
+    "DE-FOR-003", "Scan execution freeze or wall-clock tamper attempt detected",
+    "telemetry", 8.5, 0.9,
+    what="Devil's Eye's runtime timing watchdog detected system clock tampering or process suspension during the active scan.",
+    where="Orchestrator timing & integrity watchdog.",
+    evidence="Monotonic vs wall-clock drift telemetry.",
+    risk="High: indicates an active attempt to freeze or manipulate Devil's Eye mid-inspection.",
+)
+def scan_tamper_watchdog_alert(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "scan_tamper_watchdog":
+            continue
+        out.append(_mk(
+            "Mid-scan timing/clock tamper anomaly",
+            f"{ev.data.get('reason')} (wall={ev.data.get('wall_elapsed')}s vs mono={ev.data.get('mono_elapsed')}s, drift={ev.data.get('drift_seconds')}s).",
+            "DevilsEyeWatchdog", [ev.id], location="OrchestratorWatchdog", confidence=0.9,
+        ))
+    return out
+
+
+@rule(
+    "DE-MAC-002", "Mouse/keyboard input filter driver (Interception / macro driver) detected",
+    "driver", 7.5, 0.85,
+    what="A non-standard mouse/keyboard Class filter driver (such as Interception, reWASD, vmulti, or rawaccel) is loaded or registered.",
+    where="Control\\Class Mouse/Keyboard UpperFilters/LowerFilters + kernel driver inventory.",
+    evidence="Registry class filter entry or loaded kernel driver.",
+    risk="High: Interception and virtual HID drivers inject synthetic mouse recoil/drag-headshot input bypassing OS/emulator checks.",
+)
+def input_filter_driver_detected(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    seen = set()
+    for p in snap.persistence:
+        if p.data.get("category") != "class_filter":
+            continue
+        key_str = (p.data.get("key") or "").lower()
+        val = str(p.data.get("data") or "").strip()
+        low = val.lower()
+        if not val or low in STANDARD_INPUT_FILTERS:
+            continue
+        if any(g in key_str for g in INPUT_FILTER_CLASS_GUIDS) or SUSPICIOUS_INPUT_FILTER_RE.search(low):
+            if low in seen:
+                continue
+            seen.add(low)
+            hi = bool(SUSPICIOUS_INPUT_FILTER_RE.search(low))
+            ind = _mk(
+                f"Input class filter driver: {val}",
+                f"{p.data.get('key')} {p.data.get('value')} = '{val}'.",
+                val, [p.id], location=p.data.get("key") or "",
+                confidence=0.88 if hi else 0.72,
+            )
+            ind.severity = 8.0 if hi else 5.0
+            out.append(ind)
+    for drv in snap.drivers:
+        d = drv.data
+        name = (d.get("name") or "").lower()
+        path = (d.get("image_path") or "").lower()
+        if (SUSPICIOUS_INPUT_FILTER_RE.search(name) or SUSPICIOUS_INPUT_FILTER_RE.search(path)) and name not in seen:
+            seen.add(name)
+            out.append(_mk(
+                f"Input/macro kernel driver: {d.get('name')}",
+                f"Driver '{d.get('image_path')}' (state={d.get('state')}, signed={d.get('signed')}).",
+                d.get("image_path") or d.get("name") or "", [drv.id],
+                location=d.get("image_path") or d.get("name") or "", confidence=0.88,
+            ))
+    return out
+
+
+@rule(
+    "DE-ETW-001", "Critical Windows ETW AutoLogger session stopped or disabled",
+    "telemetry", 8.0, 0.85,
+    what="Built-in Windows security/diagnostic ETW trace sessions (EventLog-Security, EventLog-System, Circular Kernel Context Logger) are not running.",
+    where="Active ETW sessions (QueryAllTracesW / logman query -ets).",
+    evidence="Active ETW AutoLogger inventory.",
+    risk="High: stopping security/eventlog ETW providers blinds telemetry logging right before cheat execution.",
+)
+def etw_session_blinding(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        if ev.data.get("component") != "etw_session_health":
+            continue
+        missing = ev.data.get("missing_expected") or []
+        if missing:
+            out.append(_mk(
+                f"Critical ETW session(s) missing: {', '.join(missing)}",
+                f"Expected built-in ETW AutoLogger session(s) stopped or absent: {', '.join(missing)}.",
+                "ETWBlinding", [ev.id], location="ETW:AutoLogger", confidence=0.85,
+            ))
+    return out
+
+
+@rule(
+    "DE-NET-002", "Suspicious MitM proxy or TLS interception root certificate (Fiddler / mitmproxy)",
+    "network", 7.0, 0.82,
+    what="Local HTTP proxy settings or Trusted Root certificates matching Fiddler, mitmproxy, Charles, or Burp were detected.",
+    where="WinInet Proxy settings + CurrentUser Trusted Root Certificate Store.",
+    evidence="Proxy server config or root certificate Subject/Thumbprint.",
+    risk="Medium-high: frequently used to inspect, intercept, or spoof KeyAuth/anti-cheat server responses.",
+)
+def mitm_proxy_or_cert(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
+    out = []
+    for ev in snap.defender:
+        comp = ev.data.get("component") or ""
+        if comp == "mitm_proxy":
+            srv = str(ev.data.get("proxy_server") or "")
+            if any(h in srv.lower() for h in ("127.0.0.1", "localhost", ":8888", ":8080", ":8081", "fiddler")):
+                out.append(_mk(
+                    f"Local interception HTTP proxy enabled: {srv}",
+                    f"WinInet ProxyEnable=1 pointing at '{srv}'.",
+                    "LocalMitMProxy", [ev.id], location="WinInet:ProxyServer", confidence=0.8,
+                ))
+        elif comp == "mitm_cert":
+            out.append(_mk(
+                f"TLS interception root cert installed: {ev.data.get('subject')}",
+                f"Trusted Root CA '{ev.data.get('subject')}' (thumbprint {ev.data.get('thumbprint')}).",
+                "MitMRootCert", [ev.id], location="CertStore:CurrentUser\\Root", confidence=0.85,
+            ))
     return out

@@ -72,7 +72,7 @@ class ThreatIntelService:
             req = urllib.request.Request(
                 "https://mb-api.abuse.ch/api/v1/",
                 data=data,
-                headers={"User-Agent": "DevilsEye/0.5"},
+                headers={"User-Agent": "DevilsEye/0.6"},
             )
             with urllib.request.urlopen(req, timeout=5) as resp:
                 obj = json.loads(resp.read().decode("utf-8", "replace"))
@@ -92,7 +92,7 @@ class ThreatIntelService:
         try:
             req = urllib.request.Request(
                 f"https://www.virustotal.com/api/v3/files/{sha256}",
-                headers={"x-apikey": self.vt_key, "User-Agent": "DevilsEye/0.5"},
+                headers={"x-apikey": self.vt_key, "User-Agent": "DevilsEye/0.6"},
             )
             with urllib.request.urlopen(req, timeout=5) as resp:
                 obj = json.loads(resp.read().decode("utf-8", "replace"))

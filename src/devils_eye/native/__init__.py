@@ -32,14 +32,29 @@ def load_native():
     try:
         lib = ctypes.CDLL(str(dll_path))
         lib.de_ping.restype = ctypes.c_int
+
         lib.de_scan_process_handles.argtypes = [
             ctypes.POINTER(ctypes.c_uint32), ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
         ]
         lib.de_scan_process_handles.restype = ctypes.c_int
+
         lib.de_scan_usn_recent.argtypes = [
             ctypes.c_wchar, ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
         ]
         lib.de_scan_usn_recent.restype = ctypes.c_int
+
+        for sym, args in (
+            ("de_scan_process_strings", [ctypes.POINTER(ctypes.c_uint32), ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]),
+            ("de_check_module_integrity", [ctypes.POINTER(ctypes.c_uint32), ctypes.c_int, ctypes.c_char_p, ctypes.c_int]),
+            ("de_inspect_file_ntfs", [ctypes.c_wchar_p, ctypes.c_char_p, ctypes.c_int]),
+            ("de_query_active_etw", [ctypes.c_char_p, ctypes.c_int]),
+            ("de_capture_etw_burst", [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]),
+        ):
+            fn = getattr(lib, sym, None)
+            if fn is not None:
+                fn.argtypes = args
+                fn.restype = ctypes.c_int
+
         if lib.de_ping() == 1:
             _LIB = lib
     except OSError:
@@ -66,12 +81,93 @@ def scan_process_handles(target_pids: List[int]) -> Optional[List[Dict[str, Any]
         return None
 
 
-def scan_usn_recent(drive_letter: str = "C", max_records: int = 250) -> Optional[List[Dict[str, Any]]]:
+def scan_usn_recent(drive_letter: str = "C", max_records: int = 300) -> Optional[List[Dict[str, Any]]]:
     lib = load_native()
     if lib is None or not drive_letter:
         return None
-    buf = ctypes.create_string_buffer(256 * 1024)
+    buf = ctypes.create_string_buffer(512 * 1024)
     rc = lib.de_scan_usn_recent(drive_letter[0].upper(), int(max_records), buf, len(buf))
+    if rc < 0:
+        return None
+    try:
+        return json.loads(buf.value.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return None
+
+
+def scan_process_strings(pids: List[int], patterns: List[str]) -> Optional[Dict[str, Any]]:
+    lib = load_native()
+    fn = getattr(lib, "de_scan_process_strings", None) if lib else None
+    if fn is None or not pids or not patterns:
+        return None
+    clean = [p.strip() for p in patterns if len(p.strip()) >= 4][:96]
+    if not clean:
+        return None
+    arr = (ctypes.c_uint32 * len(pids))(*[int(p) for p in pids])
+    pat_bytes = ("\n".join(clean)).encode("utf-8", "ignore")
+    buf = ctypes.create_string_buffer(512 * 1024)
+    rc = fn(arr, len(pids), pat_bytes, buf, len(buf))
+    if rc < 0:
+        return None
+    try:
+        return json.loads(buf.value.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return None
+
+
+def check_module_integrity(target_pids: List[int]) -> Optional[List[Dict[str, Any]]]:
+    lib = load_native()
+    fn = getattr(lib, "de_check_module_integrity", None) if lib else None
+    if fn is None or not target_pids:
+        return None
+    arr = (ctypes.c_uint32 * len(target_pids))(*[int(p) for p in target_pids])
+    buf = ctypes.create_string_buffer(256 * 1024)
+    rc = fn(arr, len(target_pids), buf, len(buf))
+    if rc < 0:
+        return None
+    try:
+        return json.loads(buf.value.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return None
+
+
+def inspect_file_ntfs(file_path: str) -> Optional[Dict[str, Any]]:
+    lib = load_native()
+    fn = getattr(lib, "de_inspect_file_ntfs", None) if lib else None
+    if fn is None or not file_path:
+        return None
+    buf = ctypes.create_string_buffer(32 * 1024)
+    rc = fn(str(file_path), buf, len(buf))
+    if rc < 0:
+        return None
+    try:
+        return json.loads(buf.value.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return None
+
+
+def query_active_etw() -> Optional[List[str]]:
+    lib = load_native()
+    fn = getattr(lib, "de_query_active_etw", None) if lib else None
+    if fn is None:
+        return None
+    buf = ctypes.create_string_buffer(64 * 1024)
+    rc = fn(buf, len(buf))
+    if rc < 0:
+        return None
+    try:
+        return json.loads(buf.value.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return None
+
+
+def capture_etw_burst(duration_ms: int = 1500) -> Optional[List[Dict[str, Any]]]:
+    lib = load_native()
+    fn = getattr(lib, "de_capture_etw_burst", None) if lib else None
+    if fn is None:
+        return None
+    buf = ctypes.create_string_buffer(256 * 1024)
+    rc = fn(int(duration_ms), buf, len(buf))
     if rc < 0:
         return None
     try:

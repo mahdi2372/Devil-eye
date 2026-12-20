@@ -54,6 +54,7 @@
     <div id="verdict-pill" class="pill unknown">NO SCAN</div>
     <div id="header-meta">run a scan to begin</div>
     <div class="spacer"></div>
+    <label class="toggle-pill" title="Enable opt-in native real-time ETW capture burst"><input type="checkbox" id="chk-etw"> <span>ETW Live</span></label>
     <label class="toggle-pill" title="Enable read-only Android emulator ADB check"><input type="checkbox" id="chk-adb"> <span>ADB</span></label>
     <label class="toggle-pill" title="Opt-in online SHA-256 MalwareBazaar lookup"><input type="checkbox" id="chk-ti"> <span>Threat Intel</span></label>
     <label class="toggle-pill" title="Auto-refresh live monitor pass every 10s"><input type="checkbox" id="chk-automon"> <span>Auto</span></label>
@@ -106,8 +107,17 @@
 
   <section id="panel-memory" class="panel">
     <div class="glass-card">
-      <p class="hint">Read-only memory &amp; handle inspection: RWX private regions, unbacked threads, and live VM_READ/VM_WRITE handles into protected processes.</p>
+      <h2>Memory, Handle &amp; Hook Indicators</h2>
+      <p class="hint">Read-only memory &amp; handle inspection: RWX private regions, unbacked threads, live VM_READ/VM_WRITE handles, process RAM strings, and inline .text hooks / reflective PEs.</p>
       <table id="tbl-memory"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>Process RAM Cheat / KeyAuth String Matches (Native C++)</h2>
+      <table id="tbl-ramstrings"><thead><tr><th>Process</th><th>PID</th><th>Matched Pattern</th><th>Address</th><th>Context</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>Module .text Hook &amp; Reflective PE Inspection (Native C++)</h2>
+      <table id="tbl-modhooks"><thead><tr><th>Process</th><th>Module</th><th>Kind</th><th>Address</th><th>Detail</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
 
@@ -152,6 +162,11 @@
       <h2>USB Devices &amp; Non-OS Firewall Rules</h2>
       <table id="tbl-usb"><thead><tr><th>Last Seen</th><th>Device</th><th>Serial</th></tr></thead><tbody></tbody></table>
       <table id="tbl-fw"><thead><tr><th>Action</th><th>Dir</th><th>Rule Name</th><th>Application</th><th>On disk</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="glass-card">
+      <h2>NTFS $MFT Timestomping, Hidden Streams &amp; ETW/Clock Health</h2>
+      <pre id="deep-forensic-health">Run a scan to inspect ETW AutoLoggers, system clock jumps, and MitM proxy status.</pre>
+      <table id="tbl-ntfs-anom"><thead><tr><th>Kind</th><th>Path</th><th>Detail</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
 

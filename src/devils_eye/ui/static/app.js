@@ -65,6 +65,7 @@ async function startScan(mode) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       mode,
+      etw: $("#chk-etw").checked,
       adb_check: $("#chk-adb").checked,
       threat_intel: $("#chk-ti").checked,
     }),
@@ -243,16 +244,21 @@ async function refresh() {
 
 function renderTournamentCard(rep) {
   const ts = rep.tournament_summary || {};
+  const seal = rep.report_seal || {};
   const stEl = $("#t-status");
   const status = ts.status || "PASS";
   stEl.textContent = status;
   stEl.className = "t-status " + status;
-  $("#t-sub").textContent = `Verdict: ${ts.verdict_level || "CLEAN"} (${Number(ts.score || 0).toFixed(1)}/100) · Elevated Admin: ${ts.elevated ?? "unknown"}`;
+  $("#t-sub").textContent =
+    `Verdict: ${ts.verdict_level || "CLEAN"} (${Number(ts.score || 0).toFixed(1)}/100) · ` +
+    `Elevated Admin: ${ts.elevated ?? "unknown"} · Seal: ${seal.fingerprint || "UNSEALED"}`;
   $("#t-badges").innerHTML = [
     ["Emulators", (ts.running_emulators || []).join(", ") || "none"],
     ["Panels / KeyAuth / DLL", ts.panel_or_keyauth_hits ?? 0],
-    ["Kernel / BYOVD", ts.kernel_or_byovd_hits ?? 0],
-    ["Deleted / Wipe Traces", ts.deleted_or_wipe_hits ?? 0],
+    ["RAM / Hook Hits", ts.ram_or_hook_hits ?? 0],
+    ["Kernel / BYOVD / Input", ts.kernel_or_byovd_hits ?? 0],
+    ["Deleted / Wipe / Clock", ts.deleted_or_wipe_hits ?? 0],
+    ["Report Seal", seal.algorithm ? `${seal.algorithm} · ${seal.fingerprint}` : "n/a"],
   ]
     .map(([k, val]) => `<div class="t-chip"><b>${esc(k)}:</b> ${esc(val)}</div>`)
     .join("");
@@ -299,6 +305,29 @@ function renderForensicReport(rep) {
     (rep.firewall_rules || [])
       .map((f) => `<tr><td>${esc(f.action)}</td><td>${esc(f.dir)}</td><td>${esc(f.name)}</td><td>${esc(f.path)}</td><td>${esc(f.on_disk)}</td></tr>`)
       .join("") || `<tr><td colspan="5" class="hint">no non-OS firewall rules recorded</td></tr>`;
+
+  const df = rep.deep_forensics || {};
+  $("#tbl-ramstrings tbody").innerHTML =
+    (df.ram_string_hits || [])
+      .map((r) => `<tr><td>${esc(r.process_name)}</td><td>${esc(r.pid)}</td><td>${esc(r.pattern)}</td><td><code>${esc(r.addr)}</code></td><td>${esc((r.context || "").slice(0, 100))}</td></tr>`)
+      .join("") || `<tr><td colspan="5" class="hint">no cheat/panel strings found in process RAM</td></tr>`;
+
+  $("#tbl-modhooks tbody").innerHTML =
+    (df.module_hooks || [])
+      .map((h) => `<tr><td>${esc(h.process_name)}</td><td>${esc(h.module)}</td><td>${esc(h.hook_kind)}</td><td><code>${esc(h.addr)}</code></td><td>${esc(h.detail)}</td></tr>`)
+      .join("") || `<tr><td colspan="5" class="hint">no inline export hooks or reflective PEs detected</td></tr>`;
+
+  const etw = df.etw_health || {};
+  $("#deep-forensic-health").textContent = [
+    `Active ETW Sessions:   ${etw.active_count ?? "n/a"} | Missing Critical AutoLoggers: ${(etw.missing_expected || []).join(", ") || "none"}`,
+    `System Clock Jumps:    ${(df.clock_jumps || []).length} large shift(s) detected`,
+    `MitM Proxy / Root CAs: ${(df.mitm_flags || []).length} flagged`,
+  ].join("\n");
+
+  $("#tbl-ntfs-anom tbody").innerHTML =
+    (df.ntfs_anomalies || [])
+      .map((a) => `<tr><td>${esc(a.kind)}</td><td>${esc(a.path)}</td><td>${esc(a.detail)}</td></tr>`)
+      .join("") || `<tr><td colspan="3" class="hint">no NTFS timestomping, hidden ADS, or cheat Zone.Identifier alerts</td></tr>`;
 }
 
 function renderKernelPanel(rep) {

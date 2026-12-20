@@ -150,6 +150,7 @@ DEFAULT_POLICY: Dict[str, Any] = {
     "adb_check": False,                 # opt-in: read-only ADB emulator container inspection
     "threat_intel_enabled": False,      # opt-in: online SHA-256 lookup (MalwareBazaar/VT)
     "vt_api_key": "",
+    "tournament_secret": "",            # optional HMAC-SHA256 key for report/bundle sealing
     "memory_inspection": "protected",   # none | protected | all
     "pe_inspection": True,
     "third_party_deep_scan": True,

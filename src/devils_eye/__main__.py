@@ -37,6 +37,7 @@ def cmd_scan(args) -> int:
         adb_check=True if getattr(args, "adb_check", False) else None,
         threat_intel=True if getattr(args, "threat_intel", False) else None,
         vt_api_key=getattr(args, "vt_api_key", "") or "",
+        tournament_secret=getattr(args, "tournament_secret", "") or "",
     )
     mode = "forensic" if getattr(args, "forensic", False) else "scan"
     session = orch.run(mode=mode)
@@ -132,7 +133,21 @@ def cmd_verify_bundle(args) -> int:
     from pathlib import Path
     from .reporting.exporter import verify_forensic_bundle
 
-    res = verify_forensic_bundle(Path(args.bundle))
+    res = verify_forensic_bundle(Path(args.bundle), secret=getattr(args, "tournament_secret", "") or "")
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("valid") else 1
+
+
+def cmd_verify_report(args) -> int:
+    from pathlib import Path
+    from .reporting.exporter import verify_report_file
+
+    ws = default_workspace()
+    res = verify_report_file(
+        Path(args.report),
+        secret=getattr(args, "tournament_secret", "") or "",
+        db_path=ws / "evidence.db",
+    )
     print(json.dumps(res, indent=2))
     return 0 if res.get("valid") else 1
 
@@ -214,6 +229,7 @@ def main(argv=None) -> int:
     common.add_argument("--adb-check", action="store_true", help="opt-in: read-only Android emulator ADB check")
     common.add_argument("--threat-intel", action="store_true", help="opt-in: online SHA-256 MalwareBazaar lookup")
     common.add_argument("--vt-api-key", type=str, default="", help="opt-in: VirusTotal API key for hash lookup")
+    common.add_argument("--tournament-secret", type=str, default="", help="optional HMAC key to seal/verify reports")
     common.add_argument("--elevate", action="store_true", help="request Windows UAC elevation if not admin")
     common.add_argument("--verbose", action="store_true")
 
@@ -250,9 +266,15 @@ def main(argv=None) -> int:
     p_exp.add_argument("--out-dir", default=None)
     p_exp.set_defaults(func=cmd_export)
 
-    p_ver = sub.add_parser("verify-bundle", help="verify SHA-256 manifest of an exported forensic bundle")
+    p_ver = sub.add_parser("verify-bundle", help="verify SHA-256 manifest, chain, and seal of a forensic ZIP")
     p_ver.add_argument("bundle", help="path to DevilsEye-Forensic-*.zip")
+    p_ver.add_argument("--tournament-secret", type=str, default="", help="HMAC key if sealed with tournament secret")
     p_ver.set_defaults(func=cmd_verify_bundle)
+
+    p_vrep = sub.add_parser("verify-report", help="verify cryptographic seal & DB chain of report-*.json")
+    p_vrep.add_argument("report", help="path to report-<scan_id>.json")
+    p_vrep.add_argument("--tournament-secret", type=str, default="", help="HMAC key if sealed with tournament secret")
+    p_vrep.set_defaults(func=cmd_verify_report)
 
     p_vdb = sub.add_parser("verify-db", help="verify tamper-evident hash chain in evidence.db")
     p_vdb.set_defaults(func=cmd_verify_db)

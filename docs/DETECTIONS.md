@@ -115,6 +115,17 @@ coverage-scaled picture.
 | **Severity** | 9.5 / 10 |
 | **Risk contribution** | Critical: discrepancy between kernel/registry/WMI/disk views is the hallmark of rootkits and manually mapped drivers. |
 
+### DE-MAC-002 — Mouse/keyboard input filter driver (Interception / macro driver) detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | A non-standard mouse/keyboard Class filter driver (such as Interception, reWASD, vmulti, or rawaccel) is loaded or registered. |
+| **Where** | Control\Class Mouse/Keyboard UpperFilters/LowerFilters + kernel driver inventory. |
+| **Evidence** | Registry class filter entry or loaded kernel driver. |
+| **Base confidence** | 0.85 |
+| **Severity** | 7.5 / 10 |
+| **Risk contribution** | High: Interception and virtual HID drivers inject synthetic mouse recoil/drag-headshot input bypassing OS/emulator checks. |
+
 ## Category: `file_integrity`
 
 ### DE-AUTH-001 — KeyAuth or cheat licensing/auth SDK detected
@@ -149,6 +160,28 @@ coverage-scaled picture.
 | **Base confidence** | 0.8 |
 | **Severity** | 6.5 / 10 |
 | **Risk contribution** | High: catches Free Fire panel EXEs/DLLs executed, downloaded, or deleted before inspection. |
+
+### DE-FILE-003 — NTFS $MFT timestomping detected ($SI vs $FILE_NAME mismatch)
+
+| Aspect | Detail |
+|---|---|
+| **What** | A binary's NTFS $STANDARD_INFORMATION creation timestamp is significantly older than its kernel-maintained $FILE_NAME attribute. |
+| **Where** | NTFS Master File Table record (FSCTL_GET_NTFS_FILE_RECORD). |
+| **Evidence** | MFT $SI vs $FN FILETIME comparison from DevilsEyeNative.dll. |
+| **Base confidence** | 0.9 |
+| **Severity** | 8.5 / 10 |
+| **Risk contribution** | High: deliberately backdating file timestamps is an anti-forensic technique used to hide recent cheat drops. |
+
+### DE-FILE-004 — Suspicious NTFS Alternate Data Stream or cheat-host Zone.Identifier
+
+| Aspect | Detail |
+|---|---|
+| **What** | A user binary carries a non-standard hidden NTFS Alternate Data Stream or a Zone.Identifier proving download from Discord/Mega/MediaFire/Telegram or a cheat domain. |
+| **Where** | NTFS Alternate Data Streams (:Zone.Identifier / FindFirstStreamW). |
+| **Evidence** | Stream list or HostUrl/ReferrerUrl metadata. |
+| **Base confidence** | 0.82 |
+| **Severity** | 6.5 / 10 |
+| **Risk contribution** | Medium-high: proves external cheat-hosting download source or hidden NTFS stream payload. |
 
 ### DE-HWID-001 — HWID spoofer tool or spoofed hardware serial anomaly
 
@@ -240,6 +273,28 @@ coverage-scaled picture.
 | **Severity** | 8.5 / 10 |
 | **Risk contribution** | Very high: external aimbot/ESP Free Fire panels open PROCESS_VM_READ/WRITE handles directly into HD-Player.exe. |
 
+### DE-MEM-004 — Process RAM contains cheat, panel, or KeyAuth string trace
+
+| Aspect | Detail |
+|---|---|
+| **What** | Read-only virtual memory scan across Windows service hosts (PcaSvc/DPS/Dnscache), explorer.exe, or emulator RAM matched known cheat/panel/KeyAuth strings. |
+| **Where** | Process committed virtual memory (ReadProcessMemory via DevilsEyeNative.dll). |
+| **Evidence** | Process RAM match (PID, service tag, matched pattern, surrounding snippet). |
+| **Base confidence** | 0.88 |
+| **Severity** | 8.5 / 10 |
+| **Risk contribution** | Critical: proves execution or auth contact even after the cheat binary was Shift+Deleted from disk. |
+
+### DE-MEM-005 — In-memory .text inline hook or reflective manual-mapped PE detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | An exported API prologue in memory (ntdll/kernel32/user32/ws2_32) is patched with a detour jump compared to disk, or an executable private region starts with an unbacked MZ/PE header. |
+| **Where** | Protected game/emulator virtual memory & mapped DLL exports. |
+| **Evidence** | Native disk-vs-RAM export prologue diff or unbacked MZ/PE region metadata. |
+| **Base confidence** | 0.92 |
+| **Severity** | 9.0 / 10 |
+| **Risk contribution** | Critical: direct indicator of active API hooking or manual-mapped DLL injection. |
+
 ## Category: `module_integrity`
 
 ### DE-MOD-001 — Unsigned module loaded into the protected process
@@ -298,6 +353,17 @@ coverage-scaled picture.
 | **Base confidence** | 0.7 |
 | **Severity** | 6.0 / 10 |
 | **Risk contribution** | Medium-high: C2/auth server for panel loaders; benign portable tools can false-positive → dampening applied. |
+
+### DE-NET-002 — Suspicious MitM proxy or TLS interception root certificate (Fiddler / mitmproxy)
+
+| Aspect | Detail |
+|---|---|
+| **What** | Local HTTP proxy settings or Trusted Root certificates matching Fiddler, mitmproxy, Charles, or Burp were detected. |
+| **Where** | WinInet Proxy settings + CurrentUser Trusted Root Certificate Store. |
+| **Evidence** | Proxy server config or root certificate Subject/Thumbprint. |
+| **Base confidence** | 0.82 |
+| **Severity** | 7.0 / 10 |
+| **Risk contribution** | Medium-high: frequently used to inspect, intercept, or spoof KeyAuth/anti-cheat server responses. |
 
 ## Category: `persistence`
 
@@ -465,6 +531,17 @@ coverage-scaled picture.
 | **Severity** | 7.0 / 10 |
 | **Risk contribution** | High: Free Fire panel loaders routinely instruct users to add Defender exclusions for Downloads/Temp/.exe. |
 
+### DE-ETW-001 — Critical Windows ETW AutoLogger session stopped or disabled
+
+| Aspect | Detail |
+|---|---|
+| **What** | Built-in Windows security/diagnostic ETW trace sessions (EventLog-Security, EventLog-System, Circular Kernel Context Logger) are not running. |
+| **Where** | Active ETW sessions (QueryAllTracesW / logman query -ets). |
+| **Evidence** | Active ETW AutoLogger inventory. |
+| **Base confidence** | 0.85 |
+| **Severity** | 8.0 / 10 |
+| **Risk contribution** | High: stopping security/eventlog ETW providers blinds telemetry logging right before cheat execution. |
+
 ### DE-FOR-001 — Anti-forensic evidence wiping or cleaner tool detected
 
 | Aspect | Detail |
@@ -475,6 +552,28 @@ coverage-scaled picture.
 | **Base confidence** | 0.85 |
 | **Severity** | 8.0 / 10 |
 | **Risk contribution** | High: clearing Prefetch/USN/EventLogs right before a tournament PC check is strong evasion behavior. |
+
+### DE-FOR-002 — System clock backdating or time-tampering jump detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | Kernel-General Event ID 1 or USN Journal sequence timestamps show large backward/forward system clock jumps. |
+| **Where** | Windows System Event Log (Kernel-General EID 1) + NTFS USN sequence. |
+| **Evidence** | OldTime -> NewTime delta or non-monotonic USN sequence telemetry. |
+| **Base confidence** | 0.85 |
+| **Severity** | 8.0 / 10 |
+| **Risk contribution** | High: turning the Windows clock back hides recent cheat runs behind fake old dates. |
+
+### DE-FOR-003 — Scan execution freeze or wall-clock tamper attempt detected
+
+| Aspect | Detail |
+|---|---|
+| **What** | Devil's Eye's runtime timing watchdog detected system clock tampering or process suspension during the active scan. |
+| **Where** | Orchestrator timing & integrity watchdog. |
+| **Evidence** | Monotonic vs wall-clock drift telemetry. |
+| **Base confidence** | 0.9 |
+| **Severity** | 8.5 / 10 |
+| **Risk contribution** | High: indicates an active attempt to freeze or manipulate Devil's Eye mid-inspection. |
 
 ### DE-KRN-007 — Kernel driver load or Code Integrity enforcement telemetry event
 

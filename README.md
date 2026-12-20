@@ -88,15 +88,17 @@ python -m devils_eye monitor --interval 10
 python -m devils_eye forensic
 python -m devils_eye scan --forensic
 
-# Opt-in Android emulator container check (ADB) + online MalwareBazaar hash check:
-python -m devils_eye scan --forensic --adb-check --threat-intel
+# Opt-in Android emulator ADB check, real-time C++ ETW capture & MalwareBazaar lookup:
+python -m devils_eye scan --forensic --etw --adb-check --threat-intel
 
-# Offline mounted Windows image / triage scan (includes Amcache.hve + SYSTEM/SOFTWARE regf parsing):
+# Offline mounted Windows image / triage scan (Amcache.hve, SYSTEM/SOFTWARE regf, PCA, SetupAPI, SRUM):
 python -m devils_eye offline --root E:\
 
-# Export & cryptographically verify tamper-evident forensic bundle:
+# Seal with a tournament admin HMAC secret & verify reports/ZIP bundles independently:
+python -m devils_eye forensic --tournament-secret MY-ADMIN-KEY
+python -m devils_eye verify-report data\reports\report-<id>.json --tournament-secret MY-ADMIN-KEY
 python -m devils_eye export
-python -m devils_eye verify-bundle data\exports\DevilsEye-Forensic-<id>.zip
+python -m devils_eye verify-bundle data\exports\DevilsEye-Forensic-<id>.zip --tournament-secret MY-ADMIN-KEY
 python -m devils_eye verify-db
 
 # Launch the dashboard (runs a scan first, then serves the UI):

@@ -15,6 +15,7 @@ Modes:
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -27,7 +28,7 @@ from ..collectors import all_collectors, run_collector
 from ..collectors.base import PipelineContext
 from ..core.config import Policy, default_workspace
 from ..core.logging_setup import get_logger
-from ..core.models import TelemetryAvailability, TelemetryLimitation, Verdict
+from ..core.models import Evidence, TelemetryAvailability, TelemetryLimitation, Verdict
 from ..correlation.engine import CorrelationEngine
 from ..detection.engine import DetectionEngine
 from ..evidence.store import EvidenceStore
@@ -76,7 +77,8 @@ class ScanSession:
 class Orchestrator:
     def __init__(self, policy: Optional[Policy] = None, workspace: Optional[Path] = None,
                  etw: bool = False, adb_check: Optional[bool] = None,
-                 threat_intel: Optional[bool] = None, vt_api_key: str = ""):
+                 threat_intel: Optional[bool] = None, vt_api_key: str = "",
+                 tournament_secret: str = ""):
         self.policy = policy or Policy.load()
         if etw:
             self.policy.raw["etw_enabled"] = True
@@ -87,6 +89,10 @@ class Orchestrator:
         if vt_api_key:
             self.policy.raw["vt_api_key"] = vt_api_key
             self.policy.raw["threat_intel_enabled"] = True
+        if tournament_secret:
+            self.policy.raw["tournament_secret"] = tournament_secret
+        elif os.environ.get("DEVILSEYE_HMAC_KEY") and not self.policy.raw.get("tournament_secret"):
+            self.policy.raw["tournament_secret"] = os.environ["DEVILSEYE_HMAC_KEY"]
         self.workspace = Path(workspace) if workspace else default_workspace()
         self.store = EvidenceStore(self.workspace / "evidence.db")
         self._known_subjects: set = set()
@@ -108,7 +114,9 @@ class Orchestrator:
         )
         log.info("environment: %s", env_note)
 
-        # 2-3. collectors (isolated)
+        # 2-3. collectors (isolated) + timing/anti-freeze watchdog
+        scan_wall_start = time.time()
+        scan_mono_start = time.monotonic()
         if offline_root is not None:
             from ..collectors.offline import OfflineImageCollector
             collectors = [OfflineImageCollector(Path(offline_root))]
@@ -123,6 +131,24 @@ class Orchestrator:
                     TelemetryLimitation(collector.name, err, "source skipped for this scan")
                 )
             evidences.extend(result.evidences)
+        wall_elapsed = time.time() - scan_wall_start
+        mono_elapsed = time.monotonic() - scan_mono_start
+        clock_drift = wall_elapsed - mono_elapsed
+        if abs(clock_drift) > 30.0:
+            evidences.append(
+                Evidence(
+                    kind="telemetry",
+                    source="Watchdog:Timing",
+                    collector="watchdog",
+                    data={
+                        "component": "scan_tamper_watchdog",
+                        "reason": "system wall-clock shifted during scan",
+                        "wall_elapsed": round(wall_elapsed, 2),
+                        "mono_elapsed": round(mono_elapsed, 2),
+                        "drift_seconds": round(clock_drift, 2),
+                    },
+                )
+            )
         session.evidence_count = len(evidences)
         self.store.add_evidence(session.scan_id, evidences)
         self.store.add_availability(session.scan_id, session.availability)
