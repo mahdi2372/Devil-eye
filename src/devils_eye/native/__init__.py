@@ -204,17 +204,34 @@ def verify_signatures_native(paths: List[str]) -> Optional[List[Dict[str, Any]]]
     fn = getattr(lib, "de_verify_signatures", None) if lib else None
     if fn is None or not paths:
         return None
-    out: List[Dict[str, Any]] = []
-    for i in range(0, len(paths), 40):
-        chunk = [str(p).strip() for p in paths[i : i + 40] if str(p).strip()]
-        if not chunk:
-            continue
+    chunks = []
+    for i in range(0, len(paths), 25):
+        chunk = [str(p).strip() for p in paths[i : i + 25] if str(p).strip()]
+        if chunk:
+            chunks.append(chunk)
+    if not chunks:
+        return []
+
+    def _run_chunk(chunk: List[str]) -> Optional[List[Dict[str, Any]]]:
         buf = ctypes.create_string_buffer(256 * 1024)
         rc = fn("\n".join(chunk), buf, len(buf))
         if rc < 0:
             return None
         try:
-            out.extend(json.loads(buf.value.decode("utf-8", "replace")))
+            return json.loads(buf.value.decode("utf-8", "replace"))
         except json.JSONDecodeError:
-            continue
+            return []
+
+    if len(chunks) <= 1:
+        res = _run_chunk(chunks[0])
+        return res
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    out: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for res in pool.map(_run_chunk, chunks):
+            if res is None:
+                return None
+            out.extend(res)
     return out

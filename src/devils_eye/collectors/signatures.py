@@ -62,7 +62,7 @@ class SignatureCollector(Collector):
             sha = ""
             if exists:
                 try:
-                    if Path(p).stat().st_size <= 100 * 1024 * 1024:
+                    if Path(p).stat().st_size <= 25 * 1024 * 1024:
                         sha = hash_file(p)
                 except OSError:
                     sha = ""

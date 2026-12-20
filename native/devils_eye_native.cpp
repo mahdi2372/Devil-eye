@@ -1261,6 +1261,43 @@ static const char* trust_status_name(LONG st) {
     return "UnknownError";
 }
 
+static bool pe_has_embedded_sig(const wchar_t* wpath) {
+    HANDLE hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return true;
+    BYTE hdr[4096];
+    DWORD got = 0;
+    BOOL ok = ReadFile(hf, hdr, sizeof(hdr), &got, NULL);
+    CloseHandle(hf);
+    if (!ok || got < 64) return true;
+    // Non-PE files (e.g. .ps1/.msi) can carry SIP Authenticode signatures.
+    if (hdr[0] != 'M' || hdr[1] != 'Z') return true;
+    DWORD peOff = *(DWORD*)(hdr + 0x3C);
+    if (peOff + 24 > got || hdr[peOff] != 'P' || hdr[peOff + 1] != 'E' ||
+        hdr[peOff + 2] != 0 || hdr[peOff + 3] != 0) {
+        return true;
+    }
+    WORD magic = *(WORD*)(hdr + peOff + 24);
+    DWORD ddOff = peOff + 24 + (magic == 0x20B ? 112 : 96);
+    if (ddOff + 5 * 8 > got) return true;
+    DWORD secRva = *(DWORD*)(hdr + ddOff + 4 * 8);
+    DWORD secSize = *(DWORD*)(hdr + ddOff + 4 * 8 + 4);
+    return (secRva != 0 && secSize != 0);
+}
+
+static bool is_windows_system_or_driver_path(const wchar_t* wpath) {
+    if (!wpath) return false;
+    wchar_t low[MAX_PATH * 2];
+    size_t i = 0;
+    for (; wpath[i] && i + 1 < MAX_PATH * 2; ++i) {
+        low[i] = towlower(wpath[i]);
+    }
+    low[i] = L'\0';
+    return (wcsstr(low, L"\\windows\\") != NULL ||
+            wcsstr(low, L"\\windowsapps\\") != NULL ||
+            (i >= 4 && wcscmp(low + i - 4, L".sys") == 0));
+}
+
 DE_EXPORT int de_verify_signatures(
     const wchar_t* paths_nl,
     char* out_json,
@@ -1294,33 +1331,37 @@ DE_EXPORT int de_verify_signatures(
 
             DWORD attrs = GetFileAttributesW(wpath);
             if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-                WINTRUST_FILE_INFO fi;
-                memset(&fi, 0, sizeof(fi));
-                fi.cbStruct = sizeof(fi);
-                fi.pcwszFilePath = wpath;
+                bool has_emb = pe_has_embedded_sig(wpath);
+                LONG st = (LONG)TRUST_E_NOSIGNATURE;
+                if (has_emb) {
+                    WINTRUST_FILE_INFO fi;
+                    memset(&fi, 0, sizeof(fi));
+                    fi.cbStruct = sizeof(fi);
+                    fi.pcwszFilePath = wpath;
 
-                WINTRUST_DATA wtd;
-                memset(&wtd, 0, sizeof(wtd));
-                wtd.cbStruct = sizeof(wtd);
-                wtd.dwUIChoice = WTD_UI_NONE;
-                wtd.fdwRevocationChecks = WTD_REVOKE_NONE;
-                wtd.dwUnionChoice = WTD_CHOICE_FILE;
-                wtd.pFile = &fi;
-                wtd.dwStateAction = WTD_STATEACTION_VERIFY;
-                wtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE | WTD_NO_IE4_CHAIN_FLAG;
+                    WINTRUST_DATA wtd;
+                    memset(&wtd, 0, sizeof(wtd));
+                    wtd.cbStruct = sizeof(wtd);
+                    wtd.dwUIChoice = WTD_UI_NONE;
+                    wtd.fdwRevocationChecks = WTD_REVOKE_NONE;
+                    wtd.dwUnionChoice = WTD_CHOICE_FILE;
+                    wtd.pFile = &fi;
+                    wtd.dwStateAction = WTD_STATEACTION_VERIFY;
+                    wtd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE | WTD_NO_IE4_CHAIN_FLAG;
 
-                LONG st = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wtd);
-                if (st == ERROR_SUCCESS) {
-                    status = "Valid";
-                    extract_signer_from_state(wtd.hWVTStateData, pub, sizeof(pub));
+                    st = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wtd);
+                    if (st == ERROR_SUCCESS) {
+                        status = "Valid";
+                        extract_signer_from_state(wtd.hWVTStateData, pub, sizeof(pub));
+                    }
+                    wtd.dwStateAction = WTD_STATEACTION_CLOSE;
+                    WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wtd);
                 }
-                wtd.dwStateAction = WTD_STATEACTION_CLOSE;
-                WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wtd);
 
                 if (st != ERROR_SUCCESS) {
                     status = trust_status_name(st);
-                    // Try Windows System Catalog lookup when embedded PE sig is missing
-                    if (st == (LONG)TRUST_E_NOSIGNATURE && hCatAdmin) {
+                    // Only probe Windows CatRoot catalogs for Windows OS / driver files
+                    if (st == (LONG)TRUST_E_NOSIGNATURE && hCatAdmin && is_windows_system_or_driver_path(wpath)) {
                         HANDLE hFile = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
                         if (hFile != INVALID_HANDLE_VALUE) {
                             BYTE hash[64];

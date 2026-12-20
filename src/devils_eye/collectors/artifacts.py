@@ -403,7 +403,7 @@ class ArtifactCollector(Collector):
             sha = sig.get("sha256") or ""
             if not sha:
                 try:
-                    if p.stat().st_size <= 100 * 1024 * 1024:
+                    if p.stat().st_size <= 25 * 1024 * 1024:
                         sha = hash_file(sp)
                 except OSError:
                     sha = ""
