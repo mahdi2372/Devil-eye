@@ -113,20 +113,23 @@ def cmd_export(args) -> int:
 
     ws = default_workspace()
     store = EvidenceStore(ws / "evidence.db")
-    scans = store.query("SELECT id FROM scans ORDER BY started DESC LIMIT 1") if not args.scan_id else [{"id": args.scan_id}]
-    if not scans:
-        print("No scans found in EvidenceStore.")
-        return 1
-    sid = scans[0]["id"]
-    out_dir = Path(args.out_dir) if args.out_dir else (ws / "exports")
-    rjson = ws / "reports" / f"report-{sid}.json"
-    rhtml = ws / "reports" / f"report-{sid}.html"
-    if not rjson.exists() or not rhtml.exists():
-        print(f"Missing report files for scan {sid}")
-        return 1
-    zip_path = export_forensic_bundle(sid, rjson, rhtml, store, out_dir)
-    print("exported:", zip_path)
-    return 0
+    try:
+        scans = store.query("SELECT id FROM scans ORDER BY started DESC LIMIT 1") if not args.scan_id else [{"id": args.scan_id}]
+        if not scans:
+            print("No scans found in EvidenceStore.")
+            return 1
+        sid = scans[0]["id"]
+        out_dir = Path(args.out_dir) if args.out_dir else (ws / "exports")
+        rjson = ws / "reports" / f"report-{sid}.json"
+        rhtml = ws / "reports" / f"report-{sid}.html"
+        if not rjson.exists() or not rhtml.exists():
+            print(f"Missing report files for scan {sid}")
+            return 1
+        zip_path = export_forensic_bundle(sid, rjson, rhtml, store, out_dir)
+        print("exported:", zip_path)
+        return 0
+    finally:
+        store.close()
 
 
 def cmd_verify_bundle(args) -> int:
@@ -156,9 +159,12 @@ def cmd_verify_db(args) -> int:
     from .evidence.store import EvidenceStore
 
     store = EvidenceStore(default_workspace() / "evidence.db")
-    res = store.verify_integrity_chain()
-    print(json.dumps(res, indent=2))
-    return 0 if res.get("valid") else 1
+    try:
+        res = store.verify_integrity_chain()
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("valid") else 1
+    finally:
+        store.close()
 
 
 def cmd_oneclick() -> int:

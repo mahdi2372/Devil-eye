@@ -336,7 +336,7 @@ class DeepForensicsCollector(Collector):
         cands: List[str] = []
         seen = set()
         for p in ctx.shared.get("extra_binary_paths") or []:
-            if p and p.lower() not in seen:
+            if p and p.lower() not in seen and not p.lower().startswith(WINDIR.lower()):
                 seen.add(p.lower())
                 cands.append(p)
         for p in ctx.shared.get("processes") or []:
@@ -346,7 +346,7 @@ class DeepForensicsCollector(Collector):
                 cands.append(pp)
 
         checked = 0
-        for p in cands[:45]:
+        for p in cands[:25]:
             fp = Path(p)
             if not fp.is_file():
                 continue

@@ -504,6 +504,20 @@ DE_EXPORT int de_scan_process_strings(
         return 0;
     }
 
+    // Build O(1) first-byte index so 98%+ of chunk bytes take 1 array lookup
+    int ascii_head[256];
+    int ascii_next[96];
+    int utf16_head[256];
+    int utf16_next[96];
+    for (int i = 0; i < 256; ++i) { ascii_head[i] = -1; utf16_head[i] = -1; }
+    for (int k = npats - 1; k >= 0; --k) {
+        unsigned char fc = (unsigned char)pats[k].lower_ascii[0];
+        ascii_next[k] = ascii_head[fc];
+        ascii_head[fc] = k;
+        utf16_next[k] = utf16_head[fc];
+        utf16_head[fc] = k;
+    }
+
     BYTE* chunk = (BYTE*)malloc(1024 * 1024);
     BYTE* lower = (BYTE*)malloc(1024 * 1024);
     char* hits_buf = (char*)malloc((size_t)out_cap);
@@ -515,8 +529,10 @@ DE_EXPORT int de_scan_process_strings(
 
     int hpos = 0, dpos = 0;
     int hit_count = 0, denied_count = 0;
+    ULONGLONG t_start = GetTickCount64();
 
     for (int pi = 0; pi < pid_count && hit_count < 160; ++pi) {
+        if ((GetTickCount64() - t_start) > 3500ULL) break;
         DWORD pid = (DWORD)pids[pi];
         if (pid <= 4 || pid == GetCurrentProcessId()) continue;
 
@@ -545,21 +561,21 @@ DE_EXPORT int de_scan_process_strings(
         MEMORY_BASIC_INFORMATION mbi;
         BYTE* addr = NULL;
         SIZE_T totalRead = 0;
-        const SIZE_T MAX_PROC_READ = 96ULL * 1024ULL * 1024ULL;
+        const SIZE_T MAX_PROC_READ = 24ULL * 1024ULL * 1024ULL;
         int proc_hits = 0;
-        char seen_per_proc[32][128];
-        int seen_n = 0;
+        unsigned char pat_seen[96];
+        memset(pat_seen, 0, sizeof(pat_seen));
 
         while (VirtualQueryEx(hProc, addr, &mbi, sizeof(mbi)) == sizeof(mbi)) {
             BYTE* next = (BYTE*)mbi.BaseAddress + mbi.RegionSize;
-            if (totalRead >= MAX_PROC_READ || proc_hits >= 16) break;
+            if (totalRead >= MAX_PROC_READ || proc_hits >= 16 || (GetTickCount64() - t_start) > 3500ULL) break;
 
             int readable = (mbi.State == MEM_COMMIT) &&
                            !(mbi.Protect & PAGE_GUARD) &&
                            !(mbi.Protect & PAGE_NOACCESS) &&
-                           (mbi.Type == MEM_PRIVATE || mbi.Type == MEM_MAPPED) &&
+                           (mbi.Type == MEM_PRIVATE) &&
                            (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE));
-            if (readable && mbi.RegionSize > 0 && mbi.RegionSize <= 16ULL * 1024ULL * 1024ULL) {
+            if (readable && mbi.RegionSize > 0 && mbi.RegionSize <= 8ULL * 1024ULL * 1024ULL) {
                 SIZE_T toRead = mbi.RegionSize < 1024 * 1024 ? mbi.RegionSize : 1024 * 1024;
                 SIZE_T got = 0;
                 if (ReadProcessMemory(hProc, mbi.BaseAddress, chunk, toRead, &got) && got > 16) {
@@ -569,64 +585,65 @@ DE_EXPORT int de_scan_process_strings(
                         lower[i] = (b >= 'A' && b <= 'Z') ? (unsigned char)(b + 32) : b;
                     }
 
-                    for (int k = 0; k < npats && proc_hits < 16 && hit_count < 160; ++k) {
-                        DE_PATTERN* dp = &pats[k];
-                        // Check if already reported for this pid
-                        int dup = 0;
-                        for (int s = 0; s < seen_n; ++s) {
-                            if (strcmp(seen_per_proc[s], dp->raw) == 0) { dup = 1; break; }
-                        }
-                        if (dup) continue;
-
-                        // ASCII match
-                        int found = 0;
-                        const char* enc = "ascii";
-                        char ctxRaw[180] = {0};
-                        BYTE* matchPtr = NULL;
-
-                        for (SIZE_T i = 0; i + (SIZE_T)dp->len <= got; ++i) {
-                            if (lower[i] == (BYTE)dp->lower_ascii[0] &&
-                                memcmp(lower + i, dp->lower_ascii, (size_t)dp->len) == 0) {
-                                found = 1;
-                                enc = "ascii";
-                                matchPtr = (BYTE*)mbi.BaseAddress + i;
-                                extract_ascii_context(chunk, got, i, ctxRaw, sizeof(ctxRaw));
-                                break;
-                            }
-                        }
-                        // UTF-16LE match
-                        if (!found && (SIZE_T)(dp->len * 2) <= got) {
-                            for (SIZE_T i = 0; i + (SIZE_T)(dp->len * 2) <= got; i += 1) {
-                                if (lower[i] == dp->utf16_lower[0] && lower[i + 1] == 0 &&
-                                    memcmp(lower + i, dp->utf16_lower, (size_t)(dp->len * 2)) == 0) {
-                                    found = 1;
-                                    enc = "utf16le";
-                                    matchPtr = (BYTE*)mbi.BaseAddress + i;
-                                    extract_utf16_context(chunk, got, i, ctxRaw, sizeof(ctxRaw));
-                                    break;
+                    for (SIZE_T i = 0; i + 4 <= got && proc_hits < 16 && hit_count < 160; ++i) {
+                        unsigned char b = lower[i];
+                        int k = ascii_head[b];
+                        while (k >= 0) {
+                            if (!pat_seen[k]) {
+                                DE_PATTERN* dp = &pats[k];
+                                if (i + (SIZE_T)dp->len <= got &&
+                                    memcmp(lower + i, dp->lower_ascii, (size_t)dp->len) == 0) {
+                                    pat_seen[k] = 1;
+                                    char ctxRaw[180] = {0}, escPat[256] = {0}, escCtx[320] = {0};
+                                    extract_ascii_context(chunk, got, i, ctxRaw, sizeof(ctxRaw));
+                                    json_escape(dp->raw, escPat, sizeof(escPat));
+                                    json_escape(ctxRaw, escCtx, sizeof(escCtx));
+                                    char item[1400];
+                                    int hn = snprintf(
+                                        item, sizeof(item),
+                                        "%s{\"pid\":%lu,\"process\":\"%s\",\"pattern\":\"%s\",\"encoding\":\"ascii\",\"addr\":\"0x%p\",\"context\":\"%s\"}",
+                                        (hit_count > 0 ? "," : ""),
+                                        (unsigned long)pid, escImg, escPat, (void*)((BYTE*)mbi.BaseAddress + i), escCtx
+                                    );
+                                    if (hn > 0 && hpos + hn + 256 < out_cap) {
+                                        memcpy(hits_buf + hpos, item, (size_t)hn);
+                                        hpos += hn;
+                                        hit_count++;
+                                        proc_hits++;
+                                    }
                                 }
                             }
+                            k = ascii_next[k];
                         }
 
-                        if (found) {
-                            if (seen_n < 32) {
-                                snprintf(seen_per_proc[seen_n++], 128, "%s", dp->raw);
-                            }
-                            char escPat[256] = {0}, escCtx[320] = {0};
-                            json_escape(dp->raw, escPat, sizeof(escPat));
-                            json_escape(ctxRaw, escCtx, sizeof(escCtx));
-                            char item[1400];
-                            int hn = snprintf(
-                                item, sizeof(item),
-                                "%s{\"pid\":%lu,\"process\":\"%s\",\"pattern\":\"%s\",\"encoding\":\"%s\",\"addr\":\"0x%p\",\"context\":\"%s\"}",
-                                (hit_count > 0 ? "," : ""),
-                                (unsigned long)pid, escImg, escPat, enc, (void*)matchPtr, escCtx
-                            );
-                            if (hn > 0 && hpos + hn + 256 < out_cap) {
-                                memcpy(hits_buf + hpos, item, (size_t)hn);
-                                hpos += hn;
-                                hit_count++;
-                                proc_hits++;
+                        if (i + 1 < got && chunk[i + 1] == 0) {
+                            int uk = utf16_head[b];
+                            while (uk >= 0) {
+                                if (!pat_seen[uk]) {
+                                    DE_PATTERN* dp = &pats[uk];
+                                    if (i + (SIZE_T)(dp->len * 2) <= got &&
+                                        memcmp(lower + i, dp->utf16_lower, (size_t)(dp->len * 2)) == 0) {
+                                        pat_seen[uk] = 1;
+                                        char ctxRaw[180] = {0}, escPat[256] = {0}, escCtx[320] = {0};
+                                        extract_utf16_context(chunk, got, i, ctxRaw, sizeof(ctxRaw));
+                                        json_escape(dp->raw, escPat, sizeof(escPat));
+                                        json_escape(ctxRaw, escCtx, sizeof(escCtx));
+                                        char item[1400];
+                                        int hn = snprintf(
+                                            item, sizeof(item),
+                                            "%s{\"pid\":%lu,\"process\":\"%s\",\"pattern\":\"%s\",\"encoding\":\"utf16le\",\"addr\":\"0x%p\",\"context\":\"%s\"}",
+                                            (hit_count > 0 ? "," : ""),
+                                            (unsigned long)pid, escImg, escPat, (void*)((BYTE*)mbi.BaseAddress + i), escCtx
+                                        );
+                                        if (hn > 0 && hpos + hn + 256 < out_cap) {
+                                            memcpy(hits_buf + hpos, item, (size_t)hn);
+                                            hpos += hn;
+                                            hit_count++;
+                                            proc_hits++;
+                                        }
+                                    }
+                                }
+                                uk = utf16_next[uk];
                             }
                         }
                     }

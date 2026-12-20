@@ -12,7 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from test_freefire_panel import _build_minimal_pe  # noqa: E402
 from devils_eye.collectors.deep_forensics import (
     parse_clock_jump,
     parse_pca_app_launch,
@@ -194,20 +196,36 @@ class V6OceanPowerTests(unittest.TestCase):
 
             ws = root / "ws"
             orch = Orchestrator(workspace=ws)
-            sess = orch.run(mode="offline", offline_root=root)
-            rids = {i["rule_id"] for i in orch.store.query("SELECT rule_id FROM indicators WHERE scan_id=?", (sess.scan_id,))}
-            self.assertIn("DE-FILE-002", rids)
-            self.assertIn("DE-HWID-001", rids)
-            rep = json.loads((ws / "reports" / f"report-{sess.scan_id}.json").read_text(encoding="utf-8"))
-            self.assertTrue(any("[SetupAPI]" in u["device"] for u in rep.get("usb_devices", [])))
+            try:
+                sess = orch.run(mode="offline", offline_root=root)
+                rids = {i["rule_id"] for i in orch.store.query("SELECT rule_id FROM indicators WHERE scan_id=?", (sess.scan_id,))}
+                self.assertIn("DE-FILE-002", rids)
+                self.assertIn("DE-HWID-001", rids)
+                rep = json.loads((ws / "reports" / f"report-{sess.scan_id}.json").read_text(encoding="utf-8"))
+                self.assertTrue(any("[SetupAPI]" in u["device"] for u in rep.get("usb_devices", [])))
+            finally:
+                orch.store.close()
 
     def test_report_seal_and_bundle_tamper_resistance(self):
         with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "img"
+            (root / "Users" / "Player" / "Downloads").mkdir(parents=True)
+            _build_minimal_pe(
+                root / "Users" / "Player" / "Downloads" / "FFPanel.exe",
+                extra_strings=b"https://keyauth.win/api/1.2/ aimbot headshot",
+            )
             ws = Path(td) / "ws"
             orch = Orchestrator(workspace=ws, tournament_secret="TOURNEY-2026")
-            sess = orch.run(mode="forensic")
-            rjson = ws / "reports" / f"report-{sess.scan_id}.json"
-            rhtml = ws / "reports" / f"report-{sess.scan_id}.html"
+            try:
+                sess = orch.run(mode="offline", offline_root=root)
+                self.assertGreater(sess.verdict.score, 0.0)
+                rjson = ws / "reports" / f"report-{sess.scan_id}.json"
+                rhtml = ws / "reports" / f"report-{sess.scan_id}.html"
+
+                # Export bundle BEFORE closing store
+                zpath = export_forensic_bundle(sess.scan_id, rjson, rhtml, orch.store, ws / "exports")
+            finally:
+                orch.store.close()
 
             # Valid verification with correct secret
             ok = verify_report_file(rjson, secret="TOURNEY-2026", db_path=ws / "evidence.db")
@@ -218,8 +236,7 @@ class V6OceanPowerTests(unittest.TestCase):
             bad_sec = verify_report_file(rjson, secret="WRONG", db_path=ws / "evidence.db")
             self.assertFalse(bad_sec["valid"])
 
-            # Export bundle & verify valid
-            zpath = export_forensic_bundle(sess.scan_id, rjson, rhtml, orch.store, ws / "exports")
+            # Verify exported bundle valid
             vzip = verify_forensic_bundle(zpath, secret="TOURNEY-2026")
             self.assertTrue(vzip["valid"], vzip)
             self.assertTrue(vzip["chain_verification"]["valid"])
@@ -241,7 +258,7 @@ class V6OceanPowerTests(unittest.TestCase):
                         continue
                     data = zin.read(name)
                     if name == "forensic_chain.jsonl":
-                        data = data.replace(b"forensic", b"FORGERY!")
+                        data = data.replace(b"scan_begin", b"FORGERY!!!")
                     entries[name] = hashlib.sha256(data).hexdigest()
                     zout.writestr(name, data)
                 man = json.loads(zin.read("manifest_sha256.json").decode("utf-8"))
