@@ -784,6 +784,8 @@ def bad_driver_signature(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
     for drv in snap.drivers:
         d = drv.data
+        if d.get("virtual_crashdump"):
+            continue  # DE-KRN-005 verifies the backing System32\drivers\*.sys file directly
         status = d.get("signature_status") or ""
         if d.get("signed") is False or status in ("HashMismatch", "NotSigned", "NotTrusted", "Revoked"):
             ci_events = [e.id for e in snap.events
@@ -1313,6 +1315,13 @@ def cross_view_rootkit(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
         # hal.dll, kd.dll, symcryptk.dll, tm.sys) are never listed in Win32_SystemDriver.
         if not missing_disk and d.get("signed") is True and "microsoft" in pub and low.startswith(("c:\\windows\\system32\\", "\\systemroot\\system32\\")):
             continue
+        # Windows crashdmp.sys creates virtual in-memory clones dump_<driver>.sys that do not
+        # exist on disk; suppress only when the backing System32\drivers\<driver>.sys is Microsoft-signed.
+        if d.get("virtual_crashdump"):
+            bpath = (d.get("backing_image_path") or "").lower()
+            bsig = snap.signatures.get(bpath)
+            if bsig and (bsig.data.get("chain_valid") is True or bsig.data.get("status") == "Valid") and "microsoft" in (bsig.data.get("publisher") or "").lower():
+                continue
         # Services already visible in the registry aren't hidden active rootkits (DE-KRN-006 audits their paths).
         if drv.source == "CrossView:RegistryServices" and not missing_disk:
             continue
@@ -1815,6 +1824,11 @@ SUSPICIOUS_INPUT_FILTER_RE = re.compile(
 )
 
 
+_WEAK_LIBRARY_RAM_TOKENS = frozenset({
+    "kiero", "minhook", "imgui.ini", "dear imgui", "libil2cpp", "speedhack", "aobscan", "costura.",
+})
+
+
 @rule(
     "DE-MEM-004", "Process RAM contains cheat, panel, or KeyAuth string trace",
     "memory_integrity", 8.5, 0.88,
@@ -1825,25 +1839,51 @@ SUSPICIOUS_INPUT_FILTER_RE = re.compile(
 )
 def process_ram_cheat_strings(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
-    seen = set()
+    by_proc: Dict[str, List[Evidence]] = {}
     for ev in snap.defender:
         if ev.data.get("component") != "ram_string_hit":
             continue
         pid = ev.data.get("pid")
         pat = ev.data.get("pattern") or ""
         pname = ev.data.get("process_name") or ev.data.get("service_tag") or str(pid)
-        key = f"{pid}:{pat.lower()}"
-        if key in seen or not pat:
+        if not pat:
             continue
-        seen.add(key)
-        ppath = ev.data.get("process_path") or pname
-        view = snap.find_process_by_path(ppath)
-        out.append(_mk(
-            f"RAM string trace in {pname}: '{pat}'",
-            f"Memory at {ev.data.get('addr')} ({ev.data.get('encoding')}) matched '{pat}': \"{ev.data.get('context', '')[:120]}\".",
-            view or ppath, [ev.id], location=f"pid={pid} {ev.data.get('addr') or ''}",
-            confidence=0.88, include_publisher=False,
-        ))
+        by_proc.setdefault(f"{pid}:{pname.lower()}", []).append(ev)
+
+    for _pkey, events in by_proc.items():
+        first = events[0]
+        pid = first.data.get("pid")
+        pname = first.data.get("process_name") or first.data.get("service_tag") or str(pid)
+        ppath = first.data.get("process_path") or pname
+        view = (snap.processes.get(int(pid)) if isinstance(pid, int) else None) or snap.find_process_by_path(ppath)
+        is_protected = bool((view and view.protected) or policy.is_protected_name(pname))
+        is_inj_host = pname.lower() in COMMON_INJECTION_HOSTS
+        has_proc_cheat_signals = bool(
+            view and (
+                view.pe_info.get("cheat_keywords")
+                or view.pe_info.get("auth_sdk_hits")
+                or view.pe_info.get("injection_apis")
+                or any(m.data.get("suspicious") for m in view.memory_regions)
+            )
+        )
+        unique_pats = {str(e.data.get("pattern") or "").lower() for e in events}
+        has_strong_pat = any(p not in _WEAK_LIBRARY_RAM_TOKENS for p in unique_pats)
+        if not has_strong_pat and len(unique_pats) < 2 and not is_protected and not is_inj_host and not has_proc_cheat_signals:
+            continue
+
+        seen_pats = set()
+        for ev in events:
+            pat = ev.data.get("pattern") or ""
+            if pat.lower() in seen_pats:
+                continue
+            seen_pats.add(pat.lower())
+            out.append(_mk(
+                f"RAM string trace in {pname}: '{pat}'",
+                f"Memory at {ev.data.get('addr')} ({ev.data.get('encoding')}) matched '{pat}': \"{ev.data.get('context', '')[:120]}\".",
+                view or ppath, [ev.id], location=f"pid={pid} {ev.data.get('addr') or ''}",
+                confidence=0.88 if (has_strong_pat or is_protected or len(unique_pats) >= 2) else 0.72,
+                include_publisher=False,
+            ))
     return out
 
 

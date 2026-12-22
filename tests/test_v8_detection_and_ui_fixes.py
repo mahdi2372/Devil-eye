@@ -285,6 +285,86 @@ class V8DetectionAndUiFixTests(unittest.TestCase):
         self.assertEqual(len(inds), 1)
         self.assertIn("ghost", inds[0].title.lower())
 
+    def test_crossview_ignores_virtual_crashdump_with_signed_backing_driver(self):
+        from devils_eye.detection.rules import bad_driver_signature, cross_view_rootkit
+        from devils_eye.normalization.normalizer import HostSnapshot
+
+        snap = HostSnapshot()
+        backing = r"c:\windows\system32\drivers\diskdump.sys"
+        snap.signatures[backing] = Evidence(
+            kind="signature", source="WinVerifyTrust/Authenticode", collector="signatures",
+            process_path=backing,
+            data={"path": backing, "status": "Valid", "publisher": "Microsoft Windows", "chain_valid": True, "exists": True},
+        )
+        snap.drivers.append(Evidence(
+            kind="driver", source="CrossView:EnumDeviceDrivers", collector="kernel_boot",
+            process_path=r"C:\Windows\System32\Drivers\dump_diskdump.sys",
+            data={
+                "name": "dump_diskdump",
+                "image_path": r"C:\Windows\System32\Drivers\dump_diskdump.sys",
+                "state": "RUNNING",
+                "cross_view_hidden_wmi": True,
+                "exists_on_disk": False,
+                "virtual_crashdump": True,
+                "backing_image_path": r"C:\Windows\System32\Drivers\diskdump.sys",
+                "signed": False,
+                "publisher": "",
+                "signature_status": "FileMissing",
+            },
+        ))
+        self.assertEqual(cross_view_rootkit(snap, Policy.load()), [])
+        self.assertEqual(bad_driver_signature(snap, Policy.load()), [])
+
+    def test_ram_string_rule_ignores_lone_weak_library_word_but_flags_cheat_and_emulator(self):
+        from devils_eye.detection.rules import process_ram_cheat_strings
+        from devils_eye.normalization.normalizer import HostSnapshot, ProcessView
+
+        snap = HostSnapshot()
+        # Clean third-party tool holding a single generic library word ('kiero')
+        snap.defender.append(Evidence(
+            kind="telemetry", source="Native:RAM:provjobd.exe", collector="handles_usn", pid=3000,
+            process_path=r"C:\WindowsAzure\provjobd.exe",
+            data={
+                "component": "ram_string_hit", "pid": 3000, "process_name": "provjobd.exe",
+                "process_path": r"C:\WindowsAzure\provjobd.exe", "pattern": "kiero",
+                "encoding": "ascii", "addr": "0x1000", "context": "kiero",
+            },
+        ))
+        self.assertEqual(process_ram_cheat_strings(snap, Policy.load()), [])
+
+        # Emulator holding even 'kiero' OR panel holding multiple cheat strings MUST fire
+        emu_path = r"C:\Program Files\BlueStacks_nxt\HD-Player.exe"
+        emu_view = ProcessView(
+            pid=4400, name="HD-Player.exe", path=emu_path, protected=True,
+        )
+        snap.processes[4400] = emu_view
+        snap.by_path[emu_path.lower()] = emu_view
+        snap.defender.append(Evidence(
+            kind="telemetry", source="Native:RAM:HD-Player.exe", collector="handles_usn", pid=4400,
+            process_path=emu_path,
+            data={
+                "component": "ram_string_hit", "pid": 4400, "process_name": "HD-Player.exe",
+                "process_path": emu_path, "pattern": "kiero", "encoding": "ascii", "addr": "0x2000", "context": "kiero",
+            },
+        ))
+        inds = process_ram_cheat_strings(snap, Policy.load())
+        self.assertEqual(len(inds), 1)
+        self.assertIn("HD-Player.exe", inds[0].title)
+
+        # Panel holding >= 2 library tokens (kiero + dear imgui) MUST fire even without emulator
+        panel_path = r"C:\Users\p\Downloads\helper.exe"
+        for tok in ("kiero", "dear imgui"):
+            snap.defender.append(Evidence(
+                kind="telemetry", source="Native:RAM:helper.exe", collector="handles_usn", pid=5510,
+                process_path=panel_path,
+                data={
+                    "component": "ram_string_hit", "pid": 5510, "process_name": "helper.exe",
+                    "process_path": panel_path, "pattern": tok, "encoding": "ascii", "addr": "0x3000", "context": tok,
+                },
+            ))
+        inds2 = process_ram_cheat_strings(snap, Policy.load())
+        self.assertEqual(len(inds2), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

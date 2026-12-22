@@ -440,7 +440,12 @@ typedef struct _DE_PATTERN {
     char lower_ascii[128];
     unsigned char utf16_lower[256];
     int len;
+    int is_word;
 } DE_PATTERN;
+
+static inline bool is_ascii_word_char(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
 
 static int parse_patterns(const char* patterns_nl, DE_PATTERN* pats, int max_pats) {
     int count = 0;
@@ -454,13 +459,16 @@ static int parse_patterns(const char* patterns_nl, DE_PATTERN* pats, int max_pat
             memcpy(dp->raw, p, slen);
             dp->raw[slen] = '\0';
             dp->len = (int)slen;
+            bool all_alnum = true;
             for (size_t i = 0; i < slen; ++i) {
                 char c = (char)tolower((unsigned char)p[i]);
                 dp->lower_ascii[i] = c;
                 dp->utf16_lower[i * 2] = (unsigned char)c;
                 dp->utf16_lower[i * 2 + 1] = 0;
+                if (!is_ascii_word_char((unsigned char)c)) all_alnum = false;
             }
             dp->lower_ascii[slen] = '\0';
+            dp->is_word = (all_alnum && slen <= 12) ? 1 : 0;
             count++;
         }
         if (!nl) break;
@@ -604,6 +612,12 @@ DE_EXPORT int de_scan_process_strings(
                                 DE_PATTERN* dp = &pats[k];
                                 if (i + (SIZE_T)dp->len <= got &&
                                     memcmp(lower + i, dp->lower_ascii, (size_t)dp->len) == 0) {
+                                    bool bound_ok = true;
+                                    if (dp->is_word) {
+                                        if (i > 0 && is_ascii_word_char(lower[i - 1])) bound_ok = false;
+                                        if (i + (SIZE_T)dp->len < got && is_ascii_word_char(lower[i + (SIZE_T)dp->len])) bound_ok = false;
+                                    }
+                                    if (!bound_ok) { k = ascii_next[k]; continue; }
                                     pat_seen[k] = 1;
                                     char ctxRaw[180] = {0}, escPat[256] = {0}, escCtx[320] = {0};
                                     extract_ascii_context(chunk, got, i, ctxRaw, sizeof(ctxRaw));
@@ -634,6 +648,14 @@ DE_EXPORT int de_scan_process_strings(
                                     DE_PATTERN* dp = &pats[uk];
                                     if (i + (SIZE_T)(dp->len * 2) <= got &&
                                         memcmp(lower + i, dp->utf16_lower, (size_t)(dp->len * 2)) == 0) {
+                                        bool bound_ok = true;
+                                        if (dp->is_word) {
+                                            if (i >= 2 && chunk[i - 1] == 0 && is_ascii_word_char(lower[i - 2])) bound_ok = false;
+                                            if (i + (SIZE_T)(dp->len * 2) + 1 < got &&
+                                                chunk[i + (SIZE_T)(dp->len * 2) + 1] == 0 &&
+                                                is_ascii_word_char(lower[i + (SIZE_T)(dp->len * 2)])) bound_ok = false;
+                                        }
+                                        if (!bound_ok) { uk = utf16_next[uk]; continue; }
                                         pat_seen[uk] = 1;
                                         char ctxRaw[180] = {0}, escPat[256] = {0}, escCtx[320] = {0};
                                         extract_utf16_context(chunk, got, i, ctxRaw, sizeof(ctxRaw));

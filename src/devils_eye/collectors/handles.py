@@ -65,7 +65,6 @@ HIGH_SIGNAL_RAM_PATTERNS = [
     "kiero",
     "imgui.ini",
     "dear imgui",
-    "costura.",
     "kdmapper",
     "iqvw64e.sys",
     "hwid spoofer",

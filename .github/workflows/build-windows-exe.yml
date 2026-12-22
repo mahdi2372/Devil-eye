@@ -79,6 +79,7 @@ jobs:
           $rep = Get-ChildItem "$env:DEVILSEYE_HOME\reports\report-*.json" | Select-Object -First 1
           .\dist\DevilsEye.exe verify-report $rep.FullName --tournament-secret CI-KEY
           .\dist\DevilsEye.exe verify-db
+          python -c "import json; d=json.loads(open(r'$($rep.FullName)',encoding='utf-8').read()); inds=[i for i in d.get('indicators',[]) if not i.get('suppressed')]; from collections import Counter; print('SMOKE_RULE_COUNTS:', dict(Counter(i['rule_id'] for i in inds).most_common(12)))"
           python -c "import sys; sys.path.insert(0, 'src'); from devils_eye.native import load_native; lib=load_native(); assert lib and lib.de_ping()==1; assert all(hasattr(lib, s) for s in ('de_scan_process_handles','de_scan_usn_recent','de_scan_process_strings','de_check_module_integrity','de_inspect_file_ntfs','de_query_active_etw','de_capture_etw_burst','de_enum_process_modules','de_verify_signatures')); print('All native C++ symbols verified!')"
 
       - name: Upload single-file EXE

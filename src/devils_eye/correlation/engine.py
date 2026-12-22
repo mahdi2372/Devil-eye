@@ -64,7 +64,7 @@ class CorrelationEngine:
 
         for view in snapshot.processes.values():
             add(view.key, "process_inventory")
-            if view.signature_status:
+            if view.signature_status and view.signature_status != "Valid":
                 add(view.key, f"signature:{view.signature_status}")
             if view.cmdline:
                 add(view.key, "command_line")
@@ -73,7 +73,7 @@ class CorrelationEngine:
                 add(mpath, "module_inventory")
                 if mod.data.get("signature_status"):
                     add(mpath, f"signature:{mod.data.get('signature_status')}")
-            for _ in view.memory_regions:
+            if any(mem.data.get("suspicious") for mem in view.memory_regions):
                 add(view.key, "memory_regions")
             for t in view.threads:
                 if not t.data.get("backed_by_image", True):

@@ -419,6 +419,19 @@ class KernelBootCollector(Collector):
                 or stem in reg_names
             )
             on_disk = Path(norm).is_file() if ":" in norm else None
+            virtual_crashdump = False
+            backing_path = ""
+            if (
+                on_disk is False
+                and base_name.startswith("dump_")
+                and base_name.endswith(".sys")
+                and low.startswith(("c:\\windows\\system32\\drivers\\", "\\systemroot\\system32\\drivers\\"))
+            ):
+                candidate_backing = ntpath.join(ntpath.dirname(norm), base_name[5:])
+                if Path(candidate_backing).is_file():
+                    virtual_crashdump = True
+                    backing_path = candidate_backing
+                    extra_paths.append(backing_path)
             if norm:
                 extra_paths.append(norm)
             if not in_known or on_disk is False:
@@ -436,6 +449,8 @@ class KernelBootCollector(Collector):
                             "start": "KERNEL_LOADED",
                             "cross_view_hidden_wmi": not in_known,
                             "exists_on_disk": on_disk,
+                            "virtual_crashdump": virtual_crashdump,
+                            "backing_image_path": backing_path,
                             "signed": None, "publisher": "", "signature_status": "", "sha256": "",
                         },
                     )
