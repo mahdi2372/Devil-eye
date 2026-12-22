@@ -32,8 +32,9 @@ class AdbEmulatorCollector(Collector):
 
     def collect(self, ctx: PipelineContext) -> CollectorResult:
         r = self._result()
-        if not ctx.policy.get("adb_check", False):
-            r.availability.append(TelemetryAvailability("ADB Emulator Check", False, "disabled by policy (opt-in via --adb-check)", 0.3, "adb"))
+        adb_cfg = ctx.policy.get("adb_check", "auto")
+        if adb_cfg is False:
+            r.availability.append(TelemetryAvailability("ADB Emulator Check", False, "disabled by policy", 0.3, "adb"))
             return r
         if not is_windows():
             return r

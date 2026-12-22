@@ -72,9 +72,12 @@ class SignatureCollector(Collector):
             is_sys = low.endswith(".sys")
             is_ms_pub = "microsoft" in publisher.lower()
             is_byovd_name = Path(low).name in byovd_names
-            # Inspect unsigned/invalid, non-OS, BYOVD-named, or non-Microsoft kernel .sys drivers
+            # Inspect unsigned/invalid, non-OS, non-trusted-publisher user binaries, BYOVD, or non-MS drivers
+            in_prog_files = low.startswith(("c:\\program files\\", "c:\\program files (x86)\\"))
+            is_trusted_pub = any(tp in publisher.lower() for tp in ctx.policy.trusted_publishers)
             if do_pe and exists and not is_self and (not chain_valid or not in_os or (is_sys and not is_ms_pub) or is_byovd_name):
-                pe_info = inspect_pe(p, scan_strings=(not chain_valid or is_sys))
+                want_strings = bool(not chain_valid or is_sys or (not in_os and not in_prog_files and not is_trusted_pub))
+                pe_info = inspect_pe(p, scan_strings=want_strings)
                 pe_cache[low] = pe_info
             ev = Evidence(
                 kind="signature",

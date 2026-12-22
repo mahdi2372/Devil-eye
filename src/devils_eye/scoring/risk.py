@@ -74,12 +74,25 @@ class ScoringEngine:
         if result.subject_scores:
             top_key = max(result.subject_scores, key=result.subject_scores.__getitem__)
             top = result.subject_scores[top_key]
+            high_subjects = {
+                (i.subject_key or i.process_path.lower() or "(host)")
+                for i in scored
+                if i.severity >= 7.5 and i.allowlist_dampening >= 0.9
+            }
             others = 0.0
+            weak_others = 0.0
             for k, v in result.subject_scores.items():
                 if k == top_key:
                     continue
-                mult = 0.50 if (len(severe_kernel_subjects) >= 2 and k in severe_kernel_subjects) else 0.15
-                others += mult * v
+                if len(severe_kernel_subjects) >= 2 and k in severe_kernel_subjects:
+                    others += 0.50 * v
+                elif k in high_subjects or v >= 16.0:
+                    others += 0.15 * v
+                else:
+                    weak_others += 0.15 * v
+            # Cap uncorroborated weak background noise so dozens of benign unsigned
+            # third-party app DLLs never push a clean PC into HIGH RISK / CRITICAL.
+            others += min(10.0, weak_others)
             result.global_score = round(min(100.0, top + others), 2)
         result.top_indicators = sorted(scored, key=lambda i: i.risk_contribution, reverse=True)[:8]
         return result

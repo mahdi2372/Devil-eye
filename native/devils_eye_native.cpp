@@ -121,7 +121,8 @@ static int is_interesting_ext_w(const wchar_t* name, int len) {
     return wcscmp(ext, L".exe") == 0 || wcscmp(ext, L".dll") == 0 ||
            wcscmp(ext, L".sys") == 0 || wcscmp(ext, L".pf") == 0 ||
            wcscmp(ext, L".ahk") == 0 || wcscmp(ext, L".zip") == 0 ||
-           wcscmp(ext, L".rar") == 0 || wcscmp(ext, L".bat") == 0 ||
+           wcscmp(ext, L".rar") == 0 || wcscmp(ext, L".7z") == 0 ||
+           wcscmp(ext, L".lnk") == 0 || wcscmp(ext, L".bat") == 0 ||
            wcscmp(ext, L".ps1") == 0 || wcscmp(ext, L".tmp") == 0;
 }
 
@@ -294,7 +295,7 @@ DE_EXPORT int de_scan_usn_recent(
     }
 
     USN startUsn = journalData.FirstUsn;
-    const LONGLONG TAIL_WINDOW = 16LL * 1024LL * 1024LL;
+    const LONGLONG TAIL_WINDOW = 64LL * 1024LL * 1024LL;
     if (journalData.NextUsn > TAIL_WINDOW && (journalData.NextUsn - TAIL_WINDOW) > startUsn) {
         startUsn = journalData.NextUsn - TAIL_WINDOW;
     }
@@ -325,7 +326,7 @@ DE_EXPORT int de_scan_usn_recent(
     int rename_idx = 0;
     int iterations = 0;
 
-    while (iterations++ < 512) {
+    while (iterations++ < 1536) {
         DWORD dwBytes = 0;
         if (!DeviceIoControl(hVol, FSCTL_READ_USN_JOURNAL, &readData, sizeof(readData),
                              buffer, BUF_SZ, &dwBytes, NULL) || dwBytes <= sizeof(USN)) {
@@ -524,8 +525,9 @@ DE_EXPORT int de_scan_process_strings(
         utf16_head[fc] = k;
     }
 
-    BYTE* chunk = (BYTE*)malloc(1024 * 1024);
-    BYTE* lower = (BYTE*)malloc(1024 * 1024);
+    const SIZE_T CHUNK_SZ = 2ULL * 1024ULL * 1024ULL;
+    BYTE* chunk = (BYTE*)malloc(CHUNK_SZ);
+    BYTE* lower = (BYTE*)malloc(CHUNK_SZ);
     char* hits_buf = (char*)malloc((size_t)out_cap);
     char* denied_buf = (char*)malloc(8192);
     if (!chunk || !lower || !hits_buf || !denied_buf) {
@@ -538,7 +540,8 @@ DE_EXPORT int de_scan_process_strings(
     ULONGLONG t_start = GetTickCount64();
 
     for (int pi = 0; pi < pid_count && hit_count < 160; ++pi) {
-        if ((GetTickCount64() - t_start) > 3500ULL) break;
+        if ((GetTickCount64() - t_start) > 8000ULL) break;
+        ULONGLONG proc_start = GetTickCount64();
         DWORD pid = (DWORD)pids[pi];
         if (pid <= 4 || pid == GetCurrentProcessId()) continue;
 
@@ -567,22 +570,24 @@ DE_EXPORT int de_scan_process_strings(
         MEMORY_BASIC_INFORMATION mbi;
         BYTE* addr = NULL;
         SIZE_T totalRead = 0;
-        const SIZE_T MAX_PROC_READ = 24ULL * 1024ULL * 1024ULL;
+        const SIZE_T MAX_PROC_READ = 32ULL * 1024ULL * 1024ULL;
         int proc_hits = 0;
         unsigned char pat_seen[96];
         memset(pat_seen, 0, sizeof(pat_seen));
 
         while (VirtualQueryEx(hProc, addr, &mbi, sizeof(mbi)) == sizeof(mbi)) {
             BYTE* next = (BYTE*)mbi.BaseAddress + mbi.RegionSize;
-            if (totalRead >= MAX_PROC_READ || proc_hits >= 16 || (GetTickCount64() - t_start) > 3500ULL) break;
+            if (totalRead >= MAX_PROC_READ || proc_hits >= 16 ||
+                (GetTickCount64() - proc_start) > 320ULL ||
+                (GetTickCount64() - t_start) > 8000ULL) break;
 
             int readable = (mbi.State == MEM_COMMIT) &&
                            !(mbi.Protect & PAGE_GUARD) &&
                            !(mbi.Protect & PAGE_NOACCESS) &&
-                           (mbi.Type == MEM_PRIVATE) &&
-                           (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE));
-            if (readable && mbi.RegionSize > 0 && mbi.RegionSize <= 8ULL * 1024ULL * 1024ULL) {
-                SIZE_T toRead = mbi.RegionSize < 1024 * 1024 ? mbi.RegionSize : 1024 * 1024;
+                           (mbi.Type == MEM_PRIVATE || mbi.Type == MEM_MAPPED) &&
+                           (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE));
+            if (readable && mbi.RegionSize > 0 && mbi.RegionSize <= 32ULL * 1024ULL * 1024ULL) {
+                SIZE_T toRead = mbi.RegionSize < CHUNK_SZ ? mbi.RegionSize : CHUNK_SZ;
                 SIZE_T got = 0;
                 if (ReadProcessMemory(hProc, mbi.BaseAddress, chunk, toRead, &got) && got > 16) {
                     totalRead += got;
@@ -691,6 +696,18 @@ static int is_detour_opcode(const BYTE* b) {
     return 0;
 }
 
+static int find_bytes_ci(const BYTE* hay, size_t hlen, const char* needle, size_t nlen) {
+    if (!hay || !needle || nlen == 0 || hlen < nlen) return 0;
+    for (size_t i = 0; i + nlen <= hlen; ++i) {
+        size_t j = 0;
+        for (; j < nlen; ++j) {
+            if (hay[i + j] != (BYTE)needle[j]) break;
+        }
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
 DE_EXPORT int de_check_module_integrity(
     const unsigned int* target_pids,
     int target_count,
@@ -711,26 +728,95 @@ DE_EXPORT int de_check_module_integrity(
         HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
         if (!hProc) continue;
 
-        // A. Scan MEM_PRIVATE executable regions for reflective/manual-mapped PE headers
+        HMODULE mods[512];
+        DWORD cbNeeded = 0;
+        DWORD modCount = 0;
+        if (EnumProcessModulesEx(hProc, mods, sizeof(mods), &cbNeeded, LIST_MODULES_ALL)) {
+            modCount = cbNeeded / sizeof(HMODULE);
+            if (modCount > 512) modCount = 512;
+        }
+
+        // A. Scan executable MEM_PRIVATE (reflective / erased-header PE) & unlinked/modified MEM_IMAGE
         MEMORY_BASIC_INFORMATION mbi;
         BYTE* addr = NULL;
+        PVOID lastFlaggedAlloc = NULL;
         while (VirtualQueryEx(hProc, addr, &mbi, sizeof(mbi)) == sizeof(mbi) && emitted < 64) {
             BYTE* next = (BYTE*)mbi.BaseAddress + mbi.RegionSize;
-            int isExecPriv = (mbi.State == MEM_COMMIT) &&
-                             (mbi.Type == MEM_PRIVATE) &&
-                             (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
-            if (isExecPriv && mbi.RegionSize >= 4096) {
-                BYTE hdr[512] = {0};
+            int isExec = (mbi.State == MEM_COMMIT) &&
+                         !(mbi.Protect & PAGE_GUARD) &&
+                         !(mbi.Protect & PAGE_NOACCESS) &&
+                         (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+            if (isExec && mbi.Type == MEM_PRIVATE && mbi.RegionSize >= 4096) {
+                BYTE hdr[8192] = {0};
+                SIZE_T toRead = mbi.RegionSize < sizeof(hdr) ? mbi.RegionSize : sizeof(hdr);
                 SIZE_T got = 0;
-                if (ReadProcessMemory(hProc, mbi.BaseAddress, hdr, sizeof(hdr), &got) && got >= 256) {
+                if (ReadProcessMemory(hProc, mbi.BaseAddress, hdr, toRead, &got) && got >= 256) {
+                    int is_pe_hdr = 0;
                     if (hdr[0] == 'M' && hdr[1] == 'Z') {
                         DWORD e_lfanew = *(DWORD*)(hdr + 0x3C);
                         if (e_lfanew >= 0x40 && e_lfanew + 4 <= got &&
                             memcmp(hdr + e_lfanew, "PE\0\0", 4) == 0) {
+                            is_pe_hdr = 1;
                             char item[512];
                             int n = snprintf(
                                 item, sizeof(item),
-                                "%s{\"pid\":%lu,\"module\":\"\",\"kind\":\"reflective_pe\",\"detail\":\"MZ/PE header inside MEM_PRIVATE executable region\",\"addr\":\"0x%p\"}",
+                                "%s{\"pid\":%lu,\"module\":\"MEM_PRIVATE\",\"kind\":\"reflective_pe\",\"detail\":\"MZ/PE header inside MEM_PRIVATE executable region\",\"addr\":\"0x%p\"}",
+                                (emitted > 0 ? "," : ""), (unsigned long)pid, mbi.BaseAddress
+                            );
+                            if (n > 0 && pos + n + 4 < out_cap) {
+                                memcpy(out_json + pos, item, (size_t)n);
+                                pos += n;
+                                emitted++;
+                                lastFlaggedAlloc = mbi.AllocationBase;
+                            }
+                        }
+                    }
+                    if (!is_pe_hdr && mbi.RegionSize >= 16384 && mbi.AllocationBase != lastFlaggedAlloc) {
+                        int zeroes = 1;
+                        for (int z = 0; z < 32; ++z) {
+                            if (hdr[z] != 0) { zeroes = 0; break; }
+                        }
+                        int has_sec_stub =
+                            find_bytes_ci(hdr, got, "This program cannot be run in DOS mode", 38) ||
+                            (zeroes && (
+                                find_bytes_ci(hdr, got, ".text\0\0\0", 8) ||
+                                find_bytes_ci(hdr, got, ".rdata\0\0", 8) ||
+                                find_bytes_ci(hdr, got, ".reloc\0\0", 8)
+                            ));
+                        if (has_sec_stub) {
+                            lastFlaggedAlloc = mbi.AllocationBase;
+                            char item[512];
+                            int n = snprintf(
+                                item, sizeof(item),
+                                "%s{\"pid\":%lu,\"module\":\"MEM_PRIVATE\",\"kind\":\"erased_pe_header\",\"detail\":\"PE section/DOS stub inside MEM_PRIVATE region with erased header (manual map)\",\"addr\":\"0x%p\"}",
+                                (emitted > 0 ? "," : ""), (unsigned long)pid, mbi.BaseAddress
+                            );
+                            if (n > 0 && pos + n + 4 < out_cap) {
+                                memcpy(out_json + pos, item, (size_t)n);
+                                pos += n;
+                                emitted++;
+                            }
+                        }
+                    }
+                }
+            } else if (isExec && mbi.Type == MEM_IMAGE && mbi.RegionSize >= 4096 && mbi.AllocationBase != lastFlaggedAlloc) {
+                int inLdr = 0;
+                for (DWORD mi = 0; mi < modCount; ++mi) {
+                    if ((PVOID)mods[mi] == mbi.AllocationBase) { inLdr = 1; break; }
+                }
+                if (modCount > 0 && !inLdr && mbi.BaseAddress == mbi.AllocationBase) {
+                    BYTE hdr[512] = {0};
+                    SIZE_T got = 0;
+                    if (ReadProcessMemory(hProc, mbi.BaseAddress, hdr, sizeof(hdr), &got) && got >= 256 &&
+                        hdr[0] == 'M' && hdr[1] == 'Z') {
+                        DWORD e_lfanew = *(DWORD*)(hdr + 0x3C);
+                        if (e_lfanew >= 0x40 && e_lfanew + 4 <= got &&
+                            memcmp(hdr + e_lfanew, "PE\0\0", 4) == 0) {
+                            lastFlaggedAlloc = mbi.AllocationBase;
+                            char item[512];
+                            int n = snprintf(
+                                item, sizeof(item),
+                                "%s{\"pid\":%lu,\"module\":\"MEM_IMAGE(unlinked)\",\"kind\":\"unlinked_mem_image\",\"detail\":\"Mapped PE image hidden from PEB EnumProcessModulesEx list\",\"addr\":\"0x%p\"}",
                                 (emitted > 0 ? "," : ""), (unsigned long)pid, mbi.BaseAddress
                             );
                             if (n > 0 && pos + n + 4 < out_cap) {
@@ -747,11 +833,7 @@ DE_EXPORT int de_check_module_integrity(
         }
 
         // B. Compare critical DLL exported function prologues (RAM vs Disk)
-        HMODULE mods[512];
-        DWORD cbNeeded = 0;
-        if (EnumProcessModulesEx(hProc, mods, sizeof(mods), &cbNeeded, LIST_MODULES_ALL)) {
-            DWORD modCount = cbNeeded / sizeof(HMODULE);
-            if (modCount > 512) modCount = 512;
+        if (modCount > 0) {
             for (DWORD mi = 0; mi < modCount && emitted < 64; ++mi) {
                 wchar_t wmod[MAX_PATH] = {0};
                 if (!GetModuleFileNameExW(hProc, mods[mi], wmod, MAX_PATH)) continue;

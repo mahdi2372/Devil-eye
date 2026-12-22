@@ -19,6 +19,7 @@ from ..core.errors import PolicyViolation
 from ..core.models import CollectorResult, Evidence, TelemetryAvailability
 from ..core.platform_info import is_windows, python_bits
 from .base import Collector, PipelineContext
+from .helpers import select_memory_inspection_targets
 
 # Allowed handle rights: query + read only. Anything else is a policy bug.
 PROCESS_QUERY_LIMITED = 0x1000
@@ -65,8 +66,7 @@ class MemoryCollector(Collector):
             return r
         if not is_windows():
             return r
-        targets = [p for p in ctx.shared.get("processes") or []
-                   if ctx.policy.is_protected_name(p.get("name") or "")]
+        targets = select_memory_inspection_targets(ctx.shared.get("processes") or [], ctx.policy, max_total=22)
         modules_by_pid: Dict[int, List[Tuple[int, int, str]]] = {}
         for mod in ctx.shared.get("modules") or []:
             pid = mod.get("pid")
@@ -79,30 +79,43 @@ class MemoryCollector(Collector):
                 except ValueError:
                     pass
 
-        for proc in targets:
-            pid = int(proc["pid"])
+        denied_other = 0
+        for pid, ppath, _pname, role in targets:
             regions = self._scan_process(pid)
             if regions is None:
-                r.errors.append(f"memory scan denied for pid {pid}")
+                if role == "protected":
+                    r.errors.append(f"memory scan denied for protected pid {pid}")
+                else:
+                    denied_other += 1
             else:
                 for region in regions:
-                    region.update({"pid": pid, "process_path": proc.get("path") or ""})
+                    region.update({"pid": pid, "process_path": ppath, "target_role": role})
                     r.evidences.append(
                         Evidence(
                             kind="memory", source="VirtualQueryEx", collector=self.name,
-                            pid=pid, process_path=proc.get("path") or "", data=region,
+                            pid=pid, process_path=ppath, data=region,
                         )
                     )
             mod_ranges = modules_by_pid.get(pid)
             if mod_ranges:
                 for thr in self._scan_threads(pid, mod_ranges):
-                    thr.update({"pid": pid, "process_path": proc.get("path") or ""})
+                    thr.update({"pid": pid, "process_path": ppath, "target_role": role})
                     r.evidences.append(
                         Evidence(
                             kind="thread", source="NtQueryInformationThread", collector=self.name,
-                            pid=pid, process_path=proc.get("path") or "", data=thr,
+                            pid=pid, process_path=ppath, data=thr,
                         )
                     )
+        if denied_other:
+            r.availability.append(
+                TelemetryAvailability(
+                    self.name,
+                    True,
+                    f"{len(targets)} targets scanned ({denied_other} PPL/protected PIDs skipped)",
+                    self.weight,
+                    "memory",
+                )
+            )
         ctx.shared["memory"] = [e.data for e in r.evidences if e.kind == "memory"]
         r.metrics = {
             "targets": len(targets),

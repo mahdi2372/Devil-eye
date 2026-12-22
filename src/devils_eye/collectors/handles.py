@@ -30,25 +30,42 @@ from ..native import (
 )
 from .base import Collector, PipelineContext
 from .forensic_parsers import filetime_to_unix, format_iso
-from .helpers import is_self_process, powershell_json
+from .helpers import is_self_process, powershell_json, select_memory_inspection_targets
 from .pe_inspect import load_custom_signatures
 
 WINDIR = os.environ.get("SystemRoot", r"C:\Windows")
 
 HIGH_SIGNAL_RAM_PATTERNS = [
-    "keyauth.win/api",
-    "keyauth.cc/api",
+    "keyauth.win",
+    "keyauth.cc",
     "keyauth.com",
     "KeyAuthApp",
     "auth.gg/api",
     "ffpanel",
     "xpanel",
+    "panel vip",
     "freefire panel",
     "magic bullet",
     "silent aim",
     "drag headshot",
+    "aimfov",
     "norecoil",
+    "speedhack",
     "aobscan",
+    "emulator bypass",
+    "uid bypass",
+    "stream mode",
+    "libil2cpp",
+    "ffh4x",
+    "xiter",
+    "vamemory",
+    "swed32",
+    "swed64",
+    "minhook",
+    "kiero",
+    "imgui.ini",
+    "dear imgui",
+    "costura.",
     "kdmapper",
     "iqvw64e.sys",
     "hwid spoofer",
@@ -221,7 +238,14 @@ class HandleAndUsnCollector(Collector):
         pids: List[int] = []
         seen_pids = set()
 
-        # Resolve key service host PIDs (PcaSvc, DPS, DiagTrack, Dnscache)
+        # 1) Prioritize protected emulators + running 3rd-party/user EXEs + injection hosts
+        #    so user-space panels & emulators are always scanned before OS service hosts.
+        for pid, _ppath, _pname, _role in select_memory_inspection_targets(procs, ctx.policy, max_total=24):
+            if pid not in seen_pids:
+                seen_pids.add(pid)
+                pids.append(pid)
+
+        # 2) Resolve key service host PIDs (PcaSvc, DPS, DiagTrack, Dnscache)
         svcs = powershell_json(
             "Get-CimInstance Win32_Service -Filter \"Name='PcaSvc' OR Name='DPS' OR Name='DiagTrack' OR Name='Dnscache'\" "
             "| Select-Object Name,ProcessId",
@@ -232,33 +256,21 @@ class HandleAndUsnCollector(Collector):
             pid = int(s.get("ProcessId") or 0)
             if pid > 4 and not is_self_process(pid):
                 svc_labels[pid] = str(s.get("Name") or "svchost")
-                if pid not in seen_pids:
+                if pid not in seen_pids and len(pids) < 36:
                     seen_pids.add(pid)
                     pids.append(pid)
 
-        target_names = {"explorer.exe", "searchindexer.exe", "dwm.exe", "csrss.exe", "lsass.exe"}
-        # 1) Protected emulators & core system processes
+        # 3) Core interactive Windows processes
         for p in procs:
+            if len(pids) >= 36:
+                break
             pid = int(p.get("pid") or 0)
             name = (p.get("name") or "").lower()
             if pid <= 4 or is_self_process(pid, p.get("path") or "") or pid in seen_pids:
                 continue
-            if ctx.policy.is_protected_name(name) or name in target_names:
+            if name in ("explorer.exe", "dwm.exe", "searchindexer.exe"):
                 seen_pids.add(pid)
                 pids.append(pid)
-                if len(pids) >= 16:
-                    break
-        # 2) Running 3rd-party / user-directory EXEs (catches packed panels decrypted in RAM)
-        for p in procs:
-            pid = int(p.get("pid") or 0)
-            ppath = (p.get("path") or "").lower()
-            if pid <= 4 or not ppath or is_self_process(pid, ppath) or pid in seen_pids:
-                continue
-            if not ppath.startswith(("c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\")):
-                seen_pids.add(pid)
-                pids.append(pid)
-                if len(pids) >= 28:
-                    break
 
         if not pids:
             r.availability.append(TelemetryAvailability("RAM String Scanner", True, "no target processes resolved", 0.6, "handles_usn"))
@@ -311,21 +323,20 @@ class HandleAndUsnCollector(Collector):
     # ------------------------------------------------------------------
     def _scan_module_integrity(self, r: CollectorResult, ctx: PipelineContext) -> None:
         procs = ctx.shared.get("processes") or []
-        protected = [
-            int(p["pid"]) for p in procs
-            if p.get("pid") and ctx.policy.is_protected_name(p.get("name") or "")
-        ]
-        if not protected:
-            r.availability.append(TelemetryAvailability("Module .text Hook Check", True, "no protected target running", 0.5, "handles_usn"))
+        targets = select_memory_inspection_targets(procs, ctx.policy, max_total=24)
+        target_pids = [t[0] for t in targets]
+        if not target_pids:
+            r.availability.append(TelemetryAvailability("Module .text Hook Check", True, "no target processes selected", 0.5, "handles_usn"))
             return
         if not native_available():
             r.availability.append(TelemetryAvailability("Module .text Hook Check", False, "DevilsEyeNative.dll not loaded", 0.5, "handles_usn"))
             return
-        findings = check_module_integrity(protected)
+        findings = check_module_integrity(target_pids)
         if findings is None:
             r.availability.append(TelemetryAvailability("Module .text Hook Check", False, "inspection failed or access denied", 0.5, "handles_usn"))
             return
         by_pid = {int(p["pid"]): p for p in procs if p.get("pid") is not None}
+        role_by_pid = {pid: role for pid, _pp, _pn, role in targets}
         for f in findings:
             pid = int(f.get("pid") or 0)
             proc = by_pid.get(pid) or {}
@@ -339,6 +350,7 @@ class HandleAndUsnCollector(Collector):
                     data={
                         "component": "module_hook_or_reflective",
                         "pid": pid,
+                        "target_role": role_by_pid.get(pid, ""),
                         "process_name": proc.get("name") or "",
                         "process_path": proc.get("path") or "",
                         "module": f.get("module") or "",
@@ -348,7 +360,7 @@ class HandleAndUsnCollector(Collector):
                     },
                 )
             )
-        r.availability.append(TelemetryAvailability("Module .text Hook Check", True, f"{len(protected)} targets checked, {len(findings)} anomalies", 0.75, "handles_usn"))
+        r.availability.append(TelemetryAvailability("Module .text Hook Check", True, f"{len(target_pids)} targets checked, {len(findings)} anomalies", 0.75, "handles_usn"))
 
     # ------------------------------------------------------------------
     def _scan_macros(self, r: CollectorResult, ctx: PipelineContext) -> None:

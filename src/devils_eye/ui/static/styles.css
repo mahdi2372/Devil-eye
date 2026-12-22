@@ -232,6 +232,13 @@ main {
   color: #fff;
   font-weight: 600;
 }
+.btn.ultra {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.88), rgba(168, 85, 247, 0.88));
+  border-color: rgba(255, 130, 145, 0.55);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 6px 20px rgba(239, 68, 68, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
 
 .toggle-pill {
   display: inline-flex;
@@ -458,6 +465,24 @@ input:focus { border-color: var(--cyan); }
 .bar-val { font-size: 12.5px; }
 .ok { color: var(--ok); font-weight: 600; }
 .bad { color: var(--accent); font-weight: 600; }
+.threat-text { color: #ff4d6d !important; font-weight: 700; }
+li.threat-item { color: #ff5c72; font-weight: 600; }
+tr.threat-row td {
+  color: #ff6b81;
+  background: rgba(255, 71, 87, 0.085);
+}
+tr.threat-row td:first-child {
+  border-left: 3px solid #ff4757;
+  color: #ff4d6d;
+  font-weight: 700;
+}
+tr.threat-row td code {
+  color: #ff8598;
+  background: rgba(255, 71, 87, 0.16);
+}
+tr.threat-row:hover td {
+  background: rgba(255, 71, 87, 0.16);
+}
 
 @media (max-width: 900px) {
   body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }

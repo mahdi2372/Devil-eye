@@ -180,8 +180,9 @@ class ReportBuilder:
         dash = circ * (1 - score / 100.0)
 
         # --- verdict hero -------------------------------------------------
+        has_hits = len(p["indicators"]) > 0
         rationale = "".join(
-            f'<li><span class="dot"></span>{esc(r)}</li>' for r in v.get("rationale", [])
+            f'<li class="{"threat-item" if has_hits else ""}"><span class="dot"></span>{esc(r)}</li>' for r in v.get("rationale", [])
         ) or '<li class="muted">No indicators fired above allowlist/reputation suppression.</li>'
 
         kpis = (
@@ -215,7 +216,7 @@ class ReportBuilder:
                 <span class="chip">\u00d7{float(i["corroboration"]):.2f}</span>
               </div>
               <div class="sevbar"><i style="width:{10 * float(i["severity"])}%;background:{sev_color(float(i["severity"]))}"></i></div>
-              <h3>{esc(i["title"])}</h3>
+              <h3 class="threat-text">{esc(i["title"])}</h3>
               <p class="muted">{esc(i["description"])}</p>
               <div class="ind-meta">
                 <span title="Where">Target: {esc(i["location"] or i["process_path"] or "host-wide")}</span>
@@ -226,10 +227,12 @@ class ReportBuilder:
         indicators_html = "".join(cards) or '<div class="card"><p class="muted">No suspicious indicators — everything inspected checked out cleanly.</p></div>'
 
         # --- tables ---------------------------------------------------------
-        def table(headers: List[str], rows: List[List[str]], empty: str = "none") -> str:
-            body = "".join(
-                "<tr>" + "".join(f"<td>{esc(str(c))}</td>" for c in r) + "</tr>" for r in rows
-            ) or f'<tr><td colspan="{len(headers)}" class="muted">{esc(empty)}</td></tr>'
+        def table(headers: List[str], rows: List[List[str]], empty: str = "none", highlight_rows: Optional[List[bool]] = None) -> str:
+            body_parts = []
+            for idx, r in enumerate(rows):
+                cls = ' class="threat-row"' if (highlight_rows and idx < len(highlight_rows) and highlight_rows[idx]) else ""
+                body_parts.append(f"<tr{cls}>" + "".join(f"<td>{esc(str(c))}</td>" for c in r) + "</tr>")
+            body = "".join(body_parts) or f'<tr><td colspan="{len(headers)}" class="muted">{esc(empty)}</td></tr>'
             return ("<table><thead><tr>" + "".join(f"<th>{esc(h)}</th>" for h in headers) +
                     "</tr></thead><tbody>" + body + "</tbody></table>")
 
@@ -447,6 +450,10 @@ pre {{
   padding:16px 18px; overflow:auto; font-size:12.5px; line-height:1.7;
 }}
 .muted {{ color:var(--muted); }}
+.threat-text {{ color:#ff4d6d !important; font-weight:700; }}
+li.threat-item {{ color:#ff5c72; font-weight:600; }}
+tr.threat-row td {{ color:#ff6b81; background:rgba(255,71,87,.09); }}
+tr.threat-row td:first-child {{ border-left:3px solid #ff4757; color:#ff4d6d; font-weight:700; }}
 ul.plain {{ padding-left:18px; }}
 ul.plain li {{ margin:5px 0; }}
 footer {{
@@ -532,16 +539,16 @@ footer {{
 {table(["Path", "Status", "Publisher", "Chain"], sig_rows, "no binaries checked")}
 
 <h2>3rd-Party EXEs, DLLs & staged binaries</h2>
-{table(["Type", "Name", "Path", "Status", "PE / Cheat traits", "SHA-256"], tp_rows, "no 3rd-party/unsigned binaries flagged")}
+{table(["Type", "Name", "Path", "Status", "PE / Cheat traits", "SHA-256"], tp_rows, "no 3rd-party/unsigned binaries flagged", [bool(t.get("pe_flags") or (t.get("status") and t.get("status") != "Valid")) for t in p.get("third_party_binaries", [])])}
 
 <h2>Forensic execution traces &amp; exclusions</h2>
-{table(["Source", "Executable / Value", "Detail", "On disk"], forensic_rows, "no forensic traces recorded")}
+{table(["Source", "Executable / Value", "Detail", "On disk"], forensic_rows, "no forensic traces recorded", [f.get("on_disk") in ("Deleted", "No (deleted)") or f.get("source") == "Defender Exclusion" for f in p.get("forensic_traces", [])])}
 
 <h2>A-to-Z Chronological Forensic Timeline (Since PC Day 1)</h2>
 {table(["Timestamp (UTC)", "Category", "Source", "Event / Path"], tl_rows, "no timestamped forensic events recorded")}
 
 <h2>Deleted files, Recycle Bin &amp; anti-forensic tamper</h2>
-{table(["Timestamp", "Source", "Item", "Detail"], del_rows, "no deleted executable or tamper events recorded")}
+{table(["Timestamp", "Source", "Item", "Detail"], del_rows, "no deleted executable or tamper events recorded", [True] * len(del_rows))}
 
 <h2>Downloads, RunMRU, Explorer MRU &amp; PowerShell History</h2>
 {table(["Timestamp", "Source", "Item", "URL / Command / Path", "On disk"], dl_rows, "no download or explorer history recorded")}
@@ -572,8 +579,8 @@ footer {{
 </p></div>
 
 <h2>Process RAM String Hits &amp; Module .text Hooks (v0.6.0 Native C++)</h2>
-{table(["Process", "PID", "Matched Pattern", "Address", "RAM Context"], ram_rows, "no cheat/panel string hits in process RAM")}
-{table(["Process", "Module", "Anomaly Kind", "Address", "Detail"], hook_rows, "no inline hooks or reflective PEs detected")}
+{table(["Process", "PID", "Matched Pattern", "Address", "RAM Context"], ram_rows, "no cheat/panel string hits in process RAM", [True] * len(ram_rows))}
+{table(["Process", "Module", "Anomaly Kind", "Address", "Detail"], hook_rows, "no inline hooks or reflective PEs detected", [True] * len(hook_rows))}
 
 <h2>NTFS $MFT Timestomping, ADS, Clock Tamper &amp; ETW Health</h2>
 <div class="card"><p style="margin:0">
@@ -582,7 +589,7 @@ footer {{
   <b>Clock Tamper Jumps:</b> {esc(str(len(df.get("clock_jumps") or [])))} ·
   <b>MitM Proxy / Root CA Flags:</b> {esc(str(len(df.get("mitm_flags") or [])))}
 </p></div>
-{table(["Type", "Path", "Detail"], mft_rows, "no NTFS timestomp, hidden stream, or cheat Zone.Identifier findings")}
+{table(["Type", "Path", "Detail"], mft_rows, "no NTFS timestomp, hidden stream, or cheat Zone.Identifier findings", [True] * len(mft_rows))}
 
 <h2>Drivers &amp; Minifilters</h2>
 {table(["Name", "Path", "State", "Signature"], drv_rows, "no drivers captured")}

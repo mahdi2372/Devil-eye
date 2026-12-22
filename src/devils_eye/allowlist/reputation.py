@@ -75,6 +75,15 @@ class ReputationService:
             return AllowMatch(AllowlistEntry("directory", p, "dampen", 0.15, "trusted directory (policy)"), "directory")
         return None
 
+    _NO_DAMPEN_CATEGORIES = frozenset({"memory_integrity", "ancestry", "command_line"})
+    _NO_DAMPEN_RULES = frozenset({
+        "DE-MOD-001", "DE-MOD-002", "DE-FF-001", "DE-AUTH-001", "DE-SIG-002",
+        "DE-TEL-001", "DE-TEL-002", "DE-TEL-003", "DE-TEL-004",
+        "DE-KRN-001", "DE-KRN-004", "DE-KRN-005", "DE-KRN-006", "DE-KRN-007",
+        "DE-FOR-001", "DE-FOR-002", "DE-FOR-003", "DE-ETW-001", "DE-NET-002",
+        "DE-ADB-001", "DE-TI-001",
+    })
+
     # ------------------------------------------------------------------
     def apply(self, indicators: List) -> Dict[str, str]:
         """Attach suppress/dampen to each indicator. Returns audit map."""
@@ -83,6 +92,12 @@ class ReputationService:
             publisher = ind.extras.get("publisher", "") if isinstance(ind.extras, dict) else ""
             m = self.match(path=ind.process_path or ind.location, hash_sha256=ind.hash_sha256, publisher=publisher)
             if m is None:
+                continue
+            # Never let host process reputation (e.g. System32/Microsoft on notepad/svchost
+            # or BlueStacks publisher) hide active PE injection, hooks, or RAM cheat traces.
+            if m.entry.action != "suppress" and m.matched_on in ("directory", "publisher") and (
+                ind.category in self._NO_DAMPEN_CATEGORIES or ind.rule_id in self._NO_DAMPEN_RULES
+            ):
                 continue
             if m.entry.action == "suppress":
                 ind.suppressed = True

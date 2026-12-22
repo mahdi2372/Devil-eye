@@ -107,8 +107,8 @@ class ForensicTimelineCollector(Collector):
         self._explorer_traces(r, limit=300 if forensic else 100)
         self._usb_history(r)
         self._firewall_rules(r)
+        self._browser_downloads(r)
         if forensic:
-            self._browser_downloads(r)
             self._deep_disk_sweep(r, ctx)
         r.metrics = {"forensic_records": len(r.evidences), "mode": ctx.mode}
         return r
@@ -642,60 +642,116 @@ class ForensicTimelineCollector(Collector):
 
     # ------------------------------------------------------------------
     def _browser_downloads(self, r: CollectorResult) -> None:
-        """Read-only snapshot of Chromium executable/archive download rows."""
+        """Read-only snapshot of Chromium & Firefox executable/archive download rows."""
         local = os.environ.get("LOCALAPPDATA")
-        if not local:
-            return
-        db_candidates = [
-            ("Edge", Path(local) / "Microsoft" / "Edge" / "User Data" / "Default" / "History"),
-            ("Chrome", Path(local) / "Google" / "Chrome" / "User Data" / "Default" / "History"),
-            ("Brave", Path(local) / "BraveSoftware" / "Brave-Browser" / "User Data" / "Default" / "History"),
-        ]
-        for browser, db_path in db_candidates:
-            if not db_path.is_file():
-                continue
-            tmp_fd, tmp_name = tempfile.mkstemp(prefix="de_hist_", suffix=".db")
-            os.close(tmp_fd)
-            try:
-                shutil.copy2(db_path, tmp_name)
-                conn = sqlite3.connect(tmp_name)
+        roam = os.environ.get("APPDATA")
+        db_candidates = []
+        if local:
+            for browser, ud_dir in (
+                ("Edge", Path(local) / "Microsoft" / "Edge" / "User Data"),
+                ("Chrome", Path(local) / "Google" / "Chrome" / "User Data"),
+                ("Brave", Path(local) / "BraveSoftware" / "Brave-Browser" / "User Data"),
+                ("Vivaldi", Path(local) / "Vivaldi" / "User Data"),
+            ):
+                if ud_dir.is_dir():
+                    for prof in ("Default", "Profile 1", "Profile 2", "Profile 3"):
+                        cand = ud_dir / prof / "History"
+                        if cand.is_file():
+                            db_candidates.append((f"{browser}:{prof}", "chromium", cand))
+        if roam:
+            for browser, op_dir in (
+                ("Opera GX", Path(roam) / "Opera Software" / "Opera GX Stable"),
+                ("Opera", Path(roam) / "Opera Software" / "Opera Stable"),
+            ):
+                cand = op_dir / "History"
+                if cand.is_file():
+                    db_candidates.append((browser, "chromium", cand))
+            ff_root = Path(roam) / "Mozilla" / "Firefox" / "Profiles"
+            if ff_root.is_dir():
                 try:
-                    rows = conn.execute(
-                        "SELECT d.target_path, d.total_bytes, d.start_time, u.url "
-                        "FROM downloads d LEFT JOIN downloads_url_chains u ON d.id = u.id "
-                        "ORDER BY d.start_time DESC LIMIT 400"
-                    ).fetchall()
-                finally:
-                    conn.close()
-                for tpath, tbytes, stime, url in rows:
-                    tstr = str(tpath or "")
-                    if not tstr.lower().endswith(INTERESTING_EXTS):
-                        continue
-                    ts = webkit_to_unix(int(stime or 0))
-                    r.evidences.append(
-                        Evidence(
-                            kind="artifact", source=f"BrowserDownload:{browser}", collector=self.name,
-                            process_path=tstr,
-                            data={
-                                "artifact": "browser_download",
-                                "browser": browser,
-                                "path": tstr,
-                                "executable": ntpath.basename(tstr),
-                                "url": str(url or "")[:300],
-                                "size": int(tbytes or 0),
-                                "ts": ts,
-                                "ts_iso": format_iso(ts),
-                                "exists_on_disk": Path(tstr).exists(),
-                            },
-                        )
-                    )
-            except (OSError, sqlite3.Error):
-                continue
-            finally:
-                try:
-                    os.unlink(tmp_name)
+                    for pdir in ff_root.iterdir():
+                        cand = pdir / "places.sqlite"
+                        if cand.is_file():
+                            db_candidates.append((f"Firefox:{pdir.name[:16]}", "firefox", cand))
                 except OSError:
                     pass
+
+        for browser, kind, db_path in db_candidates:
+            try:
+                with tempfile.TemporaryDirectory(prefix="de_hist_") as tdir:
+                    dst = Path(tdir) / db_path.name
+                    shutil.copy2(db_path, dst)
+                    for ext in ("-wal", "-shm"):
+                        comp = Path(str(db_path) + ext)
+                        if comp.is_file():
+                            try:
+                                shutil.copy2(comp, Path(str(dst) + ext))
+                            except OSError:
+                                pass
+                    conn = sqlite3.connect(str(dst))
+                    try:
+                        if kind == "chromium":
+                            rows = conn.execute(
+                                "SELECT d.target_path, d.total_bytes, d.start_time, u.url "
+                                "FROM downloads d LEFT JOIN downloads_url_chains u ON d.id = u.id "
+                                "ORDER BY d.start_time DESC LIMIT 400"
+                            ).fetchall()
+                            for tpath, tbytes, stime, url in rows:
+                                tstr = str(tpath or "")
+                                if not tstr.lower().endswith(INTERESTING_EXTS):
+                                    continue
+                                ts = webkit_to_unix(int(stime or 0))
+                                r.evidences.append(
+                                    Evidence(
+                                        kind="artifact", source=f"BrowserDownload:{browser}", collector=self.name,
+                                        process_path=tstr,
+                                        data={
+                                            "artifact": "browser_download",
+                                            "browser": browser,
+                                            "path": tstr,
+                                            "executable": ntpath.basename(tstr),
+                                            "url": str(url or "")[:300],
+                                            "size": int(tbytes or 0),
+                                            "ts": ts,
+                                            "ts_iso": format_iso(ts),
+                                            "exists_on_disk": Path(tstr).exists(),
+                                        },
+                                    )
+                                )
+                        else:
+                            rows = conn.execute(
+                                "SELECT a.content, p.url, a.dateAdded FROM moz_annos a "
+                                "JOIN moz_places p ON a.place_id = p.id "
+                                "ORDER BY a.dateAdded DESC LIMIT 300"
+                            ).fetchall()
+                            for content, url, d_us in rows:
+                                tstr = str(content or "")
+                                if tstr.startswith("file:///"):
+                                    tstr = tstr[8:].replace("/", "\\")
+                                if not tstr.lower().endswith(INTERESTING_EXTS):
+                                    continue
+                                ts = float(d_us or 0) / 1_000_000.0 if d_us else 0.0
+                                r.evidences.append(
+                                    Evidence(
+                                        kind="artifact", source=f"BrowserDownload:{browser}", collector=self.name,
+                                        process_path=tstr,
+                                        data={
+                                            "artifact": "browser_download",
+                                            "browser": browser,
+                                            "path": tstr,
+                                            "executable": ntpath.basename(tstr),
+                                            "url": str(url or "")[:300],
+                                            "size": 0,
+                                            "ts": ts,
+                                            "ts_iso": format_iso(ts),
+                                            "exists_on_disk": Path(tstr).exists(),
+                                        },
+                                    )
+                                )
+                    finally:
+                        conn.close()
+            except (OSError, sqlite3.Error):
+                continue
 
     # ------------------------------------------------------------------
     def _deep_disk_sweep(self, r: CollectorResult, ctx: PipelineContext) -> None:
@@ -737,7 +793,7 @@ class ForensicTimelineCollector(Collector):
             sha = sig.get("sha256") or ""
             if not sha:
                 try:
-                    if p.stat().st_size <= 100 * 1024 * 1024:
+                    if p.stat().st_size <= 25 * 1024 * 1024:
                         sha = hash_file(sp)
                 except OSError:
                     sha = ""

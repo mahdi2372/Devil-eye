@@ -18,6 +18,17 @@ _HELPERS_LOG = logging.getLogger("devils_eye.collectors.helpers")
 # Per-process memo keyed by (path_lower, file_size, mtime_ns) so repeat/staging/monitor
 # scans don't re-invoke WinVerifyTrust on identical unchanged files.
 _SIG_MEMO: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+_HASH_MEMO: Dict[Tuple[str, int, int, str], str] = {}
+
+COMMON_INJECTION_HOSTS = frozenset({
+    "notepad.exe", "mspaint.exe", "calc.exe", "regsvr32.exe", "rundll32.exe",
+    "dllhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "taskhostw.exe",
+    "sihost.exe", "conhost.exe",
+})
+
+EXTRA_SKIP_SUBDIRS = frozenset({
+    "steamapps", "epic games", "riot games", "package cache", "installer",
+})
 
 PS_JSON_PROLOGUE = (
     "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
@@ -197,9 +208,14 @@ def expand_windows_path(raw: str, windir: Optional[str] = None) -> str:
 
 
 def hash_file(path: str, algo: str = "sha256", limit_bytes: int = 0) -> str:
-    """Streaming hash. ``limit_bytes>0`` skips hashing files larger than limit
-    (or hashes prefix if needed — here returns '' when missing)."""
+    """Streaming hash with per-process (path, size, mtime_ns) memoization."""
     try:
+        mkey: Optional[Tuple[str, int, int, str]] = None
+        if limit_bytes == 0:
+            st = Path(path).stat()
+            mkey = (str(path).lower(), int(st.st_size), int(st.st_mtime_ns), algo)
+            if mkey in _HASH_MEMO:
+                return _HASH_MEMO[mkey]
         h = hashlib.new(algo)
         read = 0
         with open(path, "rb") as fh:
@@ -211,9 +227,70 @@ def hash_file(path: str, algo: str = "sha256", limit_bytes: int = 0) -> str:
                 read += len(chunk)
                 if limit_bytes and read >= limit_bytes:
                     break
-        return h.hexdigest()
+        digest = h.hexdigest()
+        if mkey is not None and len(_HASH_MEMO) < 4096:
+            _HASH_MEMO[mkey] = digest
+        return digest
     except (OSError, ValueError):
         return ""
+
+
+def select_memory_inspection_targets(
+    processes: Sequence[Dict[str, Any]],
+    policy: Any,
+    max_total: int = 24,
+) -> List[Tuple[int, str, str, str]]:
+    """Select ``(pid, path, name, role)`` targets for VAD/hook/PE-injection inspection.
+
+    Prioritizes protected games/emulators, running 3rd-party/user EXEs (where
+    self-decrypting PE panels live), and common process-hollowing/injection
+    hosts (notepad, regsvr32, rundll32, dllhost, limited svchost).
+    """
+    out: List[Tuple[int, str, str, str]] = []
+    seen = set()
+
+    def _add(pid: int, path: str, name: str, role: str) -> None:
+        if pid <= 4 or pid in seen or is_self_process(pid, path):
+            return
+        seen.add(pid)
+        out.append((pid, path, name, role))
+
+    # 1) Protected games / emulators first
+    for p in processes:
+        name = p.get("name") or ""
+        if policy.is_protected_name(name):
+            _add(int(p.get("pid") or 0), p.get("path") or "", name, "protected")
+
+    # 2) Running 3rd-party / user-directory EXEs (staging & user paths first)
+    user_cands: List[Tuple[int, int, str, str]] = []
+    for p in processes:
+        pid = int(p.get("pid") or 0)
+        ppath = p.get("path") or ""
+        low = ppath.lower()
+        name = p.get("name") or ""
+        if not low or low.startswith(("c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\")):
+            continue
+        prio = 1 if PRIORITY_BINARY_RE.search(low) or any(d in low for d in ("\\temp\\", "\\downloads\\", "\\desktop\\", "\\public\\")) else 0
+        user_cands.append((prio, pid, ppath, name))
+    user_cands.sort(key=lambda x: x[0], reverse=True)
+    for _prio, pid, ppath, name in user_cands:
+        if len(out) >= max_total:
+            return out
+        _add(pid, ppath, name, "user_3p")
+
+    # 3) Common PE-injection / process-hollowing hosts + up to 2 svchost hosts
+    svchost_added = 0
+    for p in processes:
+        if len(out) >= max_total:
+            break
+        pid = int(p.get("pid") or 0)
+        name = (p.get("name") or "").lower()
+        if name in COMMON_INJECTION_HOSTS:
+            _add(pid, p.get("path") or "", p.get("name") or "", "host_target")
+        elif name == "svchost.exe" and svchost_added < 2:
+            _add(pid, p.get("path") or "", p.get("name") or "", "host_target")
+            svchost_added += 1
+    return out
 
 
 def file_metadata(path: str) -> Dict[str, Any]:
@@ -388,7 +465,7 @@ def _walk_root_binaries(
     try:
         key = str(directory).lower()
         name_low = directory.name.lower()
-        if key in seen_dirs or name_low in SYSTEM_SKIP_DIRS:
+        if key in seen_dirs or name_low in SYSTEM_SKIP_DIRS or name_low in EXTRA_SKIP_SUBDIRS:
             return
         if filter_noise and depth >= 1 and name_low in APPDATA_NOISE_DIRS:
             return

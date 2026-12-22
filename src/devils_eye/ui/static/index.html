@@ -60,8 +60,9 @@
     <label class="toggle-pill" title="Auto-refresh live monitor pass every 10s"><input type="checkbox" id="chk-automon"> <span>Auto</span></label>
     <button id="btn-scan" class="btn primary"><svg class="ico" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg> Scan</button>
     <button id="btn-forensic" class="btn accent-violet"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg> Full Forensic</button>
+    <button id="btn-ultra" class="btn ultra" title="Full Forensic + ETW Live + ADB + Threat Intel"><svg class="ico" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Ultra Power</button>
     <button id="btn-monitor" class="btn"><svg class="ico" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Monitor</button>
-    <a class="btn" href="/api/export" target="_blank"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export ZIP</a>
+    <button id="btn-export" class="btn"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export ZIP</button>
   </header>
 
   <section id="panel-dashboard" class="panel active">
@@ -118,7 +119,7 @@
   <section id="panel-modules" class="panel">
     <div class="glass-card">
       <p class="hint">Module &amp; DLL detections (unsigned-in-emulator, proxy/sideloaded DLLs, masquerading system modules).</p>
-      <table id="tbl-modules"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+      <table id="tbl-modules"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th><th>Corrob.</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
 
@@ -126,7 +127,7 @@
     <div class="glass-card">
       <h2>Memory, Handle &amp; Hook Indicators</h2>
       <p class="hint">Read-only memory &amp; handle inspection: RWX private regions, unbacked threads, live VM_READ/VM_WRITE handles, process RAM strings, and inline .text hooks / reflective PEs.</p>
-      <table id="tbl-memory"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+      <table id="tbl-memory"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th><th>Corrob.</th></tr></thead><tbody></tbody></table>
     </div>
     <div class="glass-card">
       <h2>Process RAM Cheat / KeyAuth String Matches (Native C++)</h2>
@@ -205,14 +206,14 @@
   <section id="panel-drivers" class="panel">
     <div class="glass-card">
       <p class="hint">Kernel driver, BYOVD, boot config, and cross-view rootkit findings.</p>
-      <table id="tbl-drivers"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+      <table id="tbl-drivers"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th><th>Corrob.</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
 
   <section id="panel-persistence" class="panel">
     <div class="glass-card">
       <p class="hint">Run keys, Winlogon, IFEO, AppInit_DLLs, ServiceDll, services, tasks, WMI subscriptions.</p>
-      <table id="tbl-persistence"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th></tr></thead><tbody></tbody></table>
+      <table id="tbl-persistence"><thead><tr><th>Rule</th><th>What</th><th>Where</th><th>Evidence</th><th>Confidence</th><th>Risk pts</th><th>Corrob.</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
 
@@ -249,7 +250,7 @@
     <div class="glass-card">
       <p class="hint">Latest JSON + HTML reports and tamper-evident ZIP bundles live under <code>data/</code>.</p>
       <a class="btn primary" href="/api/report" target="_blank"><svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg> Open HTML report</a>
-      <a class="btn" href="/api/export" target="_blank"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export Forensic ZIP</a>
+      <button id="btn-export-reports" class="btn"><svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export Forensic ZIP</button>
       <pre id="report-list"></pre>
     </div>
   </section>

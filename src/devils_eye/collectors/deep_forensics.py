@@ -46,7 +46,15 @@ def _parse_iso_ts(val: str) -> Optional[float]:
     if not s:
         return None
     s = s.replace("Z", "+00:00")
-    for fmt in (None, "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S.%f", "%Y/%m/%d %H:%M:%S"):
+    for fmt in (
+        None,
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S.%f",
+        "%Y/%m/%d %H:%M:%S",
+        "%m/%d/%Y %H:%M:%S.%f",
+        "%m/%d/%Y %H:%M:%S",
+    ):
         try:
             if fmt is None:
                 dt = datetime.fromisoformat(s)

@@ -41,14 +41,22 @@ def find_bundled(*relative: str) -> Optional[Path]:
 
 
 def default_workspace() -> Path:
-    """Session data root. On Windows a real deployment would use
-    %PROGRAMDATA%\\DevilsEye; we keep it relocatable via DEVILSEYE_HOME.
-    When frozen and no env var is set, data lives next to the EXE."""
+    """Session data root. On Windows a real deployment uses DEVILSEYE_HOME or
+    a writable DevilsEyeData directory next to the EXE (with LocalAppData fallback)."""
     env = os.environ.get("DEVILSEYE_HOME")
     if env:
         return Path(env).expanduser()
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent / "DevilsEyeData"
+        primary = Path(sys.executable).parent / "DevilsEyeData"
+        try:
+            primary.mkdir(parents=True, exist_ok=True)
+            probe = primary / ".de_write_probe"
+            probe.write_bytes(b"")
+            probe.unlink(missing_ok=True)
+            return primary
+        except OSError:
+            local = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or str(Path.home())
+            return Path(local) / "DevilsEyeData"
     return REPO_ROOT / "data"
 
 
@@ -154,7 +162,7 @@ DEFAULT_POLICY: Dict[str, Any] = {
         "telemetry": 0.75,
     },
     "etw_enabled": False,               # opt-in: creating trace sessions has side effects
-    "adb_check": False,                 # opt-in: read-only ADB emulator container inspection
+    "adb_check": "auto",                # auto when an emulator process is running (False to disable)
     "threat_intel_enabled": False,      # opt-in: online SHA-256 lookup (MalwareBazaar/VT)
     "vt_api_key": "",
     "tournament_secret": "",            # optional HMAC-SHA256 key for report/bundle sealing

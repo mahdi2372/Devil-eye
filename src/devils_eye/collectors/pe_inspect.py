@@ -20,6 +20,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..core.config import find_bundled
 
+_PE_MEMO: Dict[Tuple[str, int, int, bool], Dict[str, Any]] = {}
+
 PACKER_SECTION_HINTS = {
     "upx0": "UPX",
     "upx1": "UPX",
@@ -57,7 +59,11 @@ INJECTION_APIS = {
     "NtCreateThreadEx",
     "RtlCreateUserThread",
     "QueueUserAPC",
+    "NtQueueApcThread",
     "SetThreadContext",
+    "NtUnmapViewOfSection",
+    "ZwUnmapViewOfSection",
+    "NtMapViewOfSection",
 }
 
 INPUT_HOOK_APIS = {
@@ -200,6 +206,7 @@ _CHEAT_ANCHORED = _build_prefilter([
     ("ff_panel", (b"ff panel", b"panel vip", b"xiter", b"ffh4x", b"regedit ff"), re.compile(rb"\bff\s*panel\b|\bpanel\s*vip\b|\bxiter\b|\bffh4x\b|\bregedit\s*ff\b")),
     ("speedhack", (b"speedhack", b"speed hack", b"fake lag", b"fast reload"), re.compile(rb"\bspeed\s*hack\b|\bspeedhack\b|\bfake\s*lag\b|\bfast\s*reload\b")),
     ("memory_lib", (b"vamemory", b"swed32", b"swed64", b"memory.dll", b"memlib", b"costura.memory"), re.compile(rb"\b(?:vamemory|swed32|swed64|memory\.dll|memlib)\b|costura\.memory")),
+    ("hook_lib", (b"minhook", b"kiero", b"blackbone", b"manualmap"), re.compile(rb"\b(?:minhook|kiero|blackbone|manualmap)\b")),
     ("imgui", (b"imgui.ini", b"dear imgui"), re.compile(rb"imgui\.ini|dear imgui")),
 ])
 
@@ -365,14 +372,19 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
         "masquerade_original": "",
         "size": 0,
     }
+    mkey: Optional[Tuple[str, int, int, bool]] = None
     try:
         p = Path(path)
         if not p.is_file():
             return info
-        st_size = p.stat().st_size
+        st = p.stat()
+        st_size = st.st_size
         info["size"] = st_size
         if st_size < 128:
             return info
+        mkey = (str(p).lower(), int(st_size), int(st.st_mtime_ns), bool(scan_strings))
+        if mkey in _PE_MEMO:
+            return dict(_PE_MEMO[mkey])
         with open(p, "rb") as fh:
             blob = fh.read(max_bytes)
             tail = b""
@@ -575,4 +587,6 @@ def inspect_pe(path: str, max_bytes: int = 12 * 1024 * 1024, scan_strings: bool 
         scan_win_raw = 10 * 1024 * 1024 if info["is_dotnet"] else 4 * 1024 * 1024
         info["custom_sig_hits"] = match_custom_signatures(s_low, t_low, blob[:scan_win_raw], tail)
 
+    if mkey is not None and len(_PE_MEMO) < 2048:
+        _PE_MEMO[mkey] = dict(info)
     return info

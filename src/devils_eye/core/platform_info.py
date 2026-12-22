@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional, Sequence
 
 
@@ -67,7 +68,8 @@ def try_elevate_self(extra_args: Optional[Sequence[str]] = None) -> bool:
         args = [a for a in (extra_args or ()) if a not in ("--elevate", "--no-elevate", "--elevated-attempt")]
         full = base + ["--elevated-attempt"] + args
         params = " ".join(f'"{x}"' if (" " in x or not x) else x for x in full)
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
+        work_dir = str(Path(sys.executable).parent)
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, work_dir, 1)
         return int(rc) > 32
     except Exception:
         return False

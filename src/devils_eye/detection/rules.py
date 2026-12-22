@@ -13,7 +13,7 @@ import os
 import re
 from typing import Dict, List
 
-from ..collectors.helpers import is_self_meipass, is_self_process
+from ..collectors.helpers import COMMON_INJECTION_HOSTS, is_self_meipass, is_self_process
 from ..collectors.kernel_boot import load_byovd_catalog
 from ..collectors.pe_inspect import PROXY_DLL_NAMES
 from ..core.config import Policy
@@ -432,6 +432,18 @@ def third_party_or_proxy_dll(snap: HostSnapshot, policy: Policy) -> List[Indicat
             if not (is_proxy or in_drop):
                 continue
             key = mpath.lower()
+            pe_hit = snap.pe_files.get(key) or {}
+            has_susp_pe = bool(pe_hit.get("cheat_keywords") or pe_hit.get("auth_sdk_hits") or pe_hit.get("injection_apis"))
+            if not is_proxy and not has_susp_pe and any(
+                vendor in key for vendor in (
+                    "\\appdata\\local\\discord\\",
+                    "\\appdata\\local\\programs\\microsoft vs code\\",
+                    "\\appdata\\local\\google\\",
+                    "\\appdata\\local\\microsoft\\",
+                    "\\programdata\\github\\",
+                )
+            ):
+                continue
             if key in seen:
                 continue
             seen.add(key)
@@ -669,23 +681,38 @@ def keyauth_or_auth_sdk(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
 # ==========================================================================
 
 @rule(
-    "DE-MEM-001", "Executable private memory in the protected process",
-    "memory_integrity", 8.0, 0.75,
-    what="MEM_PRIVATE region with execute protection — classic shellcode/injected-code shape.",
-    where="Virtual memory region metadata of the protected process.",
+    "DE-MEM-001", "Executable private memory in protected or host process",
+    "memory_integrity", 8.0, 0.78,
+    what="MEM_PRIVATE region with execute protection — classic shellcode, manual-map, or PE-injection shape.",
+    where="Virtual memory region metadata of protected games/emulators and injection host processes.",
     evidence="Memory region evidence (base/size/state/protect).",
-    risk="High for a protected game/emulator (JIT engines normally use image-backed or RW→RX transitions).",
+    risk="High for protected emulators and non-JIT Windows host processes (e.g. notepad/svchost/dllhost/regsvr32).",
 )
 def rwx_private_memory(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
-    for view in snap.protected_processes():
+    for view in snap.processes.values():
         flagged = [m for m in view.memory_regions if m.data.get("suspicious")]
-        if flagged:
+        if not flagged:
+            continue
+        roles = {m.data.get("target_role") or ("protected" if view.protected else "") for m in flagged}
+        is_host = "host_target" in roles or view.name.lower() in COMMON_INJECTION_HOSTS
+        is_user_3p = "user_3p" in roles and not view.pe_info.get("is_dotnet") and view.signed is not True
+        if view.protected or is_host:
             out.append(_mk(
                 f"{len(flagged)} executable private region(s) in {view.name}",
-                "Private (not image-backed) memory with execute rights in the protected process.",
+                "Private (not image-backed) memory with execute rights — possible PE/shellcode injection.",
                 view, [m.id for m in flagged],
-                location=flagged[0].data.get("base") or "", confidence=0.75,
+                location=flagged[0].data.get("base") or "",
+                confidence=0.82 if is_host else 0.78,
+                region_count=len(flagged),
+            ))
+        elif is_user_3p and len(flagged) >= 2:
+            out.append(_mk(
+                f"{len(flagged)} RWX private region(s) in unsigned native EXE {view.name}",
+                "Unsigned non-.NET user EXE has multiple RWX private regions (possible unpacked/decrypted PE payload).",
+                view, [m.id for m in flagged],
+                location=flagged[0].data.get("base") or "",
+                confidence=0.72,
                 region_count=len(flagged),
             ))
     return out
@@ -695,13 +722,15 @@ def rwx_private_memory(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     "DE-MEM-002", "Thread start address outside any module",
     "memory_integrity", 9.0, 0.85,
     what="A thread begins executing at an address not backed by a mapped image — injected thread.",
-    where="Thread metadata of the protected process.",
+    where="Thread metadata of protected processes and injection host processes.",
     evidence="Thread evidence (tid/start_address/backing module).",
     risk="Very high: legitimate threads start inside ntdll/CLR/loader stubs.",
 )
 def thread_start_outside_image(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
-    for view in snap.protected_processes():
+    for view in snap.processes.values():
+        if not (view.protected or view.name.lower() in COMMON_INJECTION_HOSTS):
+            continue
         bad = [t for t in view.threads if t.data.get("backed_by_image") is False]
         for t in bad:
             out.append(_mk(
@@ -1738,10 +1767,17 @@ def forensic_deleted_or_cheat_trace(snap: HostSnapshot, policy: Policy) -> List[
         name_hit = bool(SUSPICIOUS_TOOL_NAME_RE.search(apath or exe))
         low_path = apath.lower()
         is_exec_ext = low_path.endswith((".exe", ".dll", ".sys", ".bat", ".ps1", ".zip", ".rar", ".7z"))
+        benign_deleted = any(
+            b in low_path for b in (
+                "c:\\windows\\", "c:\\program files\\", "c:\\program files (x86)\\",
+                "updater", "unins000", "squirreltemp", "\\appdata\\local\\temp\\is-",
+            )
+        )
         deleted_staged = (
             (exists is False)
-            and (_in_writable_shared(apath) or _in_user_drop_dir(apath) or akind == "recycle_bin")
-            and (is_exec_ext or akind in ("bam", "userassist", "shimcache", "muicache"))
+            and not benign_deleted
+            and (is_exec_ext or akind in ("bam", "userassist", "shimcache", "muicache", "recycle_bin"))
+            and (":" in low_path or _in_writable_shared(apath) or _in_user_drop_dir(apath) or akind == "recycle_bin")
         )
         if not name_hit and not deleted_staged:
             continue
@@ -1803,15 +1839,21 @@ def process_ram_cheat_strings(snap: HostSnapshot, policy: Policy) -> List[Indica
 
 
 @rule(
-    "DE-MEM-005", "In-memory .text inline hook or reflective manual-mapped PE detected",
-    "memory_integrity", 9.0, 0.92,
-    what="An exported API prologue in memory (ntdll/kernel32/user32/ws2_32) is patched with a detour jump compared to disk, or an executable private region starts with an unbacked MZ/PE header.",
-    where="Protected game/emulator virtual memory & mapped DLL exports.",
-    evidence="Native disk-vs-RAM export prologue diff or unbacked MZ/PE region metadata.",
-    risk="Critical: direct indicator of active API hooking or manual-mapped DLL injection.",
+    "DE-MEM-005", "PE injection, erased PE header, unlinked DLL, or inline .text hook detected",
+    "memory_integrity", 9.5, 0.94,
+    what="An exported API prologue in memory is hooked vs disk, or an executable MEM_PRIVATE / unlinked MEM_IMAGE region contains a manual-mapped / erased-header PE injection.",
+    where="Protected emulators, user EXEs, and injection host virtual memory & mapped DLL exports.",
+    evidence="Native disk-vs-RAM export diff, unbacked MZ/PE or erased-header section stub, or unlinked MEM_IMAGE metadata.",
+    risk="Critical: direct indicator of PE injection, manual-mapped cheat panel, erased-header loader, or inline API hooking.",
 )
 def module_hook_or_reflective_pe(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
     out = []
+    kind_labels = {
+        "reflective_pe": "PE Injection (Reflective MZ/PE)",
+        "erased_pe_header": "PE Injection (Erased Header Manual Map)",
+        "unlinked_mem_image": "Unlinked Hidden DLL Injection",
+        "inline_hook": "Inline API Hook (.text detour)",
+    }
     for ev in snap.defender:
         if ev.data.get("component") != "module_hook_or_reflective":
             continue
@@ -1821,12 +1863,15 @@ def module_hook_or_reflective_pe(snap: HostSnapshot, policy: Policy) -> List[Ind
         view = snap.find_process_by_path(ppath)
         kind = ev.data.get("hook_kind") or "hook"
         mod = ev.data.get("module") or "MEM_PRIVATE"
-        out.append(_mk(
-            f"{kind} in {pname} ({mod})",
+        label = kind_labels.get(kind, kind)
+        ind = _mk(
+            f"{label} in {pname} ({mod})",
             ev.data.get("detail") or f"In-memory code anomaly at {ev.data.get('addr')}.",
             view or ppath, [ev.id], location=f"{mod}@{ev.data.get('addr') or ''}",
-            confidence=0.92,
-        ))
+            confidence=0.94 if kind != "inline_hook" else 0.92,
+        )
+        ind.severity = 9.5 if kind in ("reflective_pe", "erased_pe_header", "unlinked_mem_image") else 9.0
+        out.append(ind)
     return out
 
 
@@ -2090,10 +2135,16 @@ def staged_panel_or_cheat_binary(snap: HostSnapshot, policy: Policy) -> List[Ind
         has_cheat_traits = bool(
             pe.get("cheat_keywords")
             or pe.get("auth_sdk_hits")
+            or pe.get("custom_sig_hits")
+            or pe.get("masquerade_original")
             or (set(pe.get("memory_rw_apis") or []) & {"OpenProcess", "WriteProcessMemory", "NtWriteVirtualMemory"})
         )
+        heavy_packers = {"ConfuserEx", ".NET Reactor", "VMProtect", "Themida", "Themida/WinLicense", "Enigma", "SmartAssembly"}
         is_packed = bool(pe.get("packers") or pe.get("high_entropy_sections"))
-        if not (name_hit or (has_cheat_traits and is_packed)):
+        is_protected_loader = bool(set(pe.get("packers") or []) & heavy_packers) and bool(
+            pe.get("injection_apis") or pe.get("memory_rw_apis") or pe.get("input_hook_apis")
+        )
+        if not (name_hit or has_cheat_traits or is_protected_loader):
             continue
         seen.add(apath.lower())
         reasons = []

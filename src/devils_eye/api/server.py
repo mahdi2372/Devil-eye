@@ -39,14 +39,16 @@ class DashboardState:
         return self.sessions[-1] if self.sessions else None
 
     def run_scan(self, mode: str = "scan", adb_check: Optional[bool] = None,
-                 threat_intel: Optional[bool] = None, etw: Optional[bool] = None):
-        with self.lock:
-            if self.running:
-                return None
-            self.running = True
-            self.running_mode = mode
-            self.started_at = time.time()
-            self.last_error = ""
+                 threat_intel: Optional[bool] = None, etw: Optional[bool] = None,
+                 _reserved: bool = False):
+        if not _reserved:
+            with self.lock:
+                if self.running:
+                    return None
+                self.running = True
+                self.running_mode = mode
+                self.started_at = time.time()
+                self.last_error = ""
         try:
             if adb_check is not None:
                 self.orchestrator.policy.raw["adb_check"] = bool(adb_check)
@@ -55,7 +57,8 @@ class DashboardState:
             if etw is not None:
                 self.orchestrator.policy.raw["etw_enabled"] = bool(etw)
             session = self.orchestrator.run(mode=mode)
-            self.sessions.append(session)
+            with self.lock:
+                self.sessions.append(session)
             return session
         except Exception as exc:
             with self.lock:
@@ -236,11 +239,18 @@ def make_handler(state: DashboardState):
                 with state.lock:
                     if state.running:
                         return self._json({"error": "scan already running"}, 409)
+                    state.running = True
+                    state.running_mode = mode
+                    started_at = time.time()
+                    state.started_at = started_at
+                    state.last_error = ""
                     thread = threading.Thread(
-                        target=state.run_scan, args=(mode, adb_check, threat_intel, etw), daemon=True
+                        target=state.run_scan,
+                        args=(mode, adb_check, threat_intel, etw, True),
+                        daemon=True,
                     )
                     thread.start()
-                return self._json({"started": True, "mode": mode})
+                return self._json({"started": True, "mode": mode, "started_at": started_at})
             return self._json({"error": "unknown endpoint"}, 404)
 
     return Handler
@@ -253,7 +263,11 @@ def serve(host: str = "127.0.0.1", port: int = 8080, policy: Optional[Policy] = 
     state = DashboardState(orchestrator, sessions=seed_sessions)
     if initial_scan:
         state.run_scan(mode="scan")
-    server = ThreadingHTTPServer((host, port), make_handler(state))
+
+    class _Server(ThreadingHTTPServer):
+        allow_reuse_address = True
+
+    server = _Server((host, port), make_handler(state))
     print(f"Devil's Eye dashboard: http://{host}:{port}/", flush=True)
     try:
         server.serve_forever()

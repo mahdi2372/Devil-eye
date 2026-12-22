@@ -299,7 +299,16 @@ def main(argv=None) -> int:
                 return 0
             declined = True
         return cmd_oneclick(elevated_declined=declined)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except Exception as exc:  # noqa: BLE001 — keep frozen double-click console readable on error
+        print(f"\n[Devil's Eye] error: {exc}")
+        if getattr(sys, "frozen", False):
+            try:
+                input("\nPress Enter to exit...")
+            except (EOFError, OSError):
+                pass
+        return 1
 
 
 if __name__ == "__main__":

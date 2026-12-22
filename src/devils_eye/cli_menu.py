@@ -112,7 +112,10 @@ def _print_verdict(session) -> None:
     print(f"  Scan ID:   {session.scan_id} ({session.mode})")
     print(f"  VERDICT:   {_c(v.level, color)}   |   Score: {v.score:.1f}/100   |   Conf: {v.confidence:.0%}   |   Cov: {v.telemetry_coverage:.0%}")
     for line in (v.rationale or [])[:6]:
-        print(f"   * {line}")
+        if v.level != "CLEAN" and "No indicators fired" not in line:
+            print(_c(f"   * {line}", "91;1"))
+        else:
+            print(f"   * {line}")
     for rp in session.report_paths:
         print(_c(f"  report: {rp}", "90"))
     print(_c("-" * 68, "90"))
