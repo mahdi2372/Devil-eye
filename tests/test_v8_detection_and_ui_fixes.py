@@ -251,6 +251,14 @@ class V8DetectionAndUiFixTests(unittest.TestCase):
             res = AdbEmulatorCollector().collect(ctx)
         self.assertTrue(any(not a.available for a in res.availability))
 
+    def test_memory_executable_protections_constants_exclude_rw_and_ro(self):
+        from devils_eye.collectors.memory import EXECUTABLE_PROTECTIONS
+
+        self.assertNotIn(0x02, EXECUTABLE_PROTECTIONS)  # PAGE_READONLY
+        self.assertNotIn(0x04, EXECUTABLE_PROTECTIONS)  # PAGE_READWRITE
+        self.assertNotIn(0x08, EXECUTABLE_PROTECTIONS)  # PAGE_WRITECOPY
+        self.assertEqual(EXECUTABLE_PROTECTIONS, {0x10, 0x20, 0x40, 0x80})
+
 
 if __name__ == "__main__":
     unittest.main()

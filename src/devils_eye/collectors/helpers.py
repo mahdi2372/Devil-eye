@@ -22,8 +22,7 @@ _HASH_MEMO: Dict[Tuple[str, int, int, str], str] = {}
 
 COMMON_INJECTION_HOSTS = frozenset({
     "notepad.exe", "mspaint.exe", "calc.exe", "regsvr32.exe", "rundll32.exe",
-    "dllhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "taskhostw.exe",
-    "sihost.exe", "conhost.exe",
+    "dllhost.exe", "cmd.exe", "taskhostw.exe", "sihost.exe",
 })
 
 EXTRA_SKIP_SUBDIRS = frozenset({
