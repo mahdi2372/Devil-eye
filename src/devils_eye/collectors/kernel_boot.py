@@ -362,39 +362,14 @@ class KernelBootCollector(Collector):
         wmi_drivers = ctx.shared.get("drivers") or []
         wmi_by_name = {(d.get("name") or "").lower(): d for d in wmi_drivers}
         wmi_paths = {(d.get("image_path") or "").lower() for d in wmi_drivers if d.get("image_path")}
+        wmi_basenames = {ntpath.basename(p) for p in wmi_paths if p}
 
-        # 1) EnumDeviceDrivers (live Ring-0 loaded kernel module list via psapi.dll)
-        live_modules = self._enum_device_drivers()
-        for mod_path, base_addr in live_modules:
-            norm = expand_windows_path(mod_path)
-            low = norm.lower()
-            base_name = ntpath.basename(low)
-            stem = os.path.splitext(base_name)[0]
-            in_wmi = (low in wmi_paths) or (stem in wmi_by_name)
-            on_disk = Path(norm).is_file() if ":" in norm else None
-            if norm:
-                extra_paths.append(norm)
-            if not in_wmi or on_disk is False:
-                r.evidences.append(
-                    Evidence(
-                        kind="driver",
-                        source="CrossView:EnumDeviceDrivers",
-                        collector=self.name,
-                        process_path=norm,
-                        data={
-                            "name": stem or base_name,
-                            "image_path": norm,
-                            "base": base_addr,
-                            "state": "RUNNING",
-                            "start": "KERNEL_LOADED",
-                            "cross_view_hidden_wmi": not in_wmi,
-                            "exists_on_disk": on_disk,
-                            "signed": None, "publisher": "", "signature_status": "", "sha256": "",
-                        },
-                    )
-                )
-
-        # 2) Direct winreg Services scan for Type in (1=Kernel, 2=FileSystem)
+        # Collect Registry Services Type in (1=Kernel, 2=FileSystem) first so PnP/legacy
+        # drivers whose Service name differs from .sys filename aren't mislabeled as hidden.
+        reg_rows = []
+        reg_names = set()
+        reg_paths = set()
+        reg_basenames = set()
         if winreg is not None:
             try:
                 with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services", 0, winreg.KEY_READ) as h:
@@ -416,35 +391,80 @@ class KernelBootCollector(Collector):
                                     img = expand_windows_path(str(winreg.QueryValueEx(sh, "ImagePath")[0] or ""))
                                 except OSError:
                                     pass
+                                reg_names.add(svc.lower())
                                 if img:
+                                    low_img = img.lower()
+                                    reg_paths.add(low_img)
+                                    reg_basenames.add(ntpath.basename(low_img))
                                     extra_paths.append(img)
-                                low_img = img.lower()
-                                exists = Path(img).is_file() if (img and ":" in img) else None
-                                in_wmi = svc.lower() in wmi_by_name
-                                # Flag hidden registry drivers, boot/system non-System32 drivers, or missing disk file on Boot/Auto
-                                if (not in_wmi) or (img and "\\system32\\drivers\\" not in low_img) or (exists is False and start in (0, 1, 2)):
-                                    r.evidences.append(
-                                        Evidence(
-                                            kind="driver",
-                                            source="CrossView:RegistryServices",
-                                            collector=self.name,
-                                            process_path=img,
-                                            data={
-                                                "name": svc,
-                                                "image_path": img,
-                                                "state": "REGISTERED",
-                                                "start": {0: "BOOT", 1: "SYSTEM", 2: "AUTO", 3: "DEMAND", 4: "DISABLED"}.get(start, str(start)),
-                                                "driver_type": "Kernel" if typ == 1 else "FileSystem",
-                                                "cross_view_hidden_wmi": not in_wmi,
-                                                "exists_on_disk": exists,
-                                                "signed": None, "publisher": "", "signature_status": "", "sha256": "",
-                                            },
-                                        )
-                                    )
+                                reg_rows.append((svc, typ, start, img))
                         except OSError:
                             continue
             except OSError:
                 pass
+
+        # 1) EnumDeviceDrivers (live Ring-0 loaded kernel module list via psapi.dll)
+        live_modules = self._enum_device_drivers()
+        for mod_path, base_addr in live_modules:
+            norm = expand_windows_path(mod_path)
+            low = norm.lower()
+            base_name = ntpath.basename(low)
+            stem = os.path.splitext(base_name)[0]
+            in_known = (
+                low in wmi_paths
+                or base_name in wmi_basenames
+                or stem in wmi_by_name
+                or low in reg_paths
+                or base_name in reg_basenames
+                or stem in reg_names
+            )
+            on_disk = Path(norm).is_file() if ":" in norm else None
+            if norm:
+                extra_paths.append(norm)
+            if not in_known or on_disk is False:
+                r.evidences.append(
+                    Evidence(
+                        kind="driver",
+                        source="CrossView:EnumDeviceDrivers",
+                        collector=self.name,
+                        process_path=norm,
+                        data={
+                            "name": stem or base_name,
+                            "image_path": norm,
+                            "base": base_addr,
+                            "state": "RUNNING",
+                            "start": "KERNEL_LOADED",
+                            "cross_view_hidden_wmi": not in_known,
+                            "exists_on_disk": on_disk,
+                            "signed": None, "publisher": "", "signature_status": "", "sha256": "",
+                        },
+                    )
+                )
+
+        # 2) Emit non-System32 / missing-on-disk / WMI-absent driver services for DE-KRN-006 / audit
+        for svc, typ, start, img in reg_rows:
+            low_img = img.lower()
+            exists = Path(img).is_file() if (img and ":" in img) else None
+            in_wmi = svc.lower() in wmi_by_name or (low_img and low_img in wmi_paths)
+            if (not in_wmi) or (img and "\\system32\\drivers\\" not in low_img) or (exists is False and start in (0, 1, 2)):
+                r.evidences.append(
+                    Evidence(
+                        kind="driver",
+                        source="CrossView:RegistryServices",
+                        collector=self.name,
+                        process_path=img,
+                        data={
+                            "name": svc,
+                            "image_path": img,
+                            "state": "REGISTERED",
+                            "start": {0: "BOOT", 1: "SYSTEM", 2: "AUTO", 3: "DEMAND", 4: "DISABLED"}.get(start, str(start)),
+                            "driver_type": "Kernel" if typ == 1 else "FileSystem",
+                            "cross_view_hidden_wmi": not in_wmi,
+                            "exists_on_disk": exists,
+                            "signed": None, "publisher": "", "signature_status": "", "sha256": "",
+                        },
+                    )
+                )
 
     @staticmethod
     def _enum_device_drivers() -> List[tuple[str, str]]:

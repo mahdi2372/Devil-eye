@@ -259,6 +259,32 @@ class V8DetectionAndUiFixTests(unittest.TestCase):
         self.assertNotIn(0x08, EXECUTABLE_PROTECTIONS)  # PAGE_WRITECOPY
         self.assertEqual(EXECUTABLE_PROTECTIONS, {0x10, 0x20, 0x40, 0x80})
 
+    def test_crossview_rootkit_ignores_microsoft_signed_ntoskrnl_hal_but_flags_unsigned_hidden(self):
+        from devils_eye.detection.rules import cross_view_rootkit
+        from devils_eye.normalization.normalizer import HostSnapshot
+
+        snap = HostSnapshot()
+        for name, path in (
+            ("ntoskrnl", r"C:\Windows\system32\ntoskrnl.exe"),
+            ("hal", r"C:\Windows\system32\hal.dll"),
+            ("tm", r"C:\Windows\System32\drivers\tm.sys"),
+        ):
+            snap.drivers.append(Evidence(
+                kind="driver", source="CrossView:EnumDeviceDrivers", collector="kernel_boot",
+                process_path=path,
+                data={"name": name, "image_path": path, "state": "RUNNING", "cross_view_hidden_wmi": True,
+                      "exists_on_disk": True, "signed": True, "publisher": "Microsoft Windows", "signature_status": "Valid"},
+            ))
+        snap.drivers.append(Evidence(
+            kind="driver", source="CrossView:EnumDeviceDrivers", collector="kernel_boot",
+            process_path=r"C:\Temp\ghost.sys",
+            data={"name": "ghost", "image_path": r"C:\Temp\ghost.sys", "state": "RUNNING", "cross_view_hidden_wmi": True,
+                  "exists_on_disk": False, "signed": False, "publisher": "", "signature_status": "NotSigned"},
+        ))
+        inds = cross_view_rootkit(snap, Policy.load())
+        self.assertEqual(len(inds), 1)
+        self.assertIn("ghost", inds[0].title.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

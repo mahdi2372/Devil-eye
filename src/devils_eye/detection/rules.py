@@ -1307,6 +1307,15 @@ def cross_view_rootkit(snap: HostSnapshot, policy: Policy) -> List[Indicator]:
         if not hidden and not missing_disk:
             continue
         ipath = d.get("image_path") or d.get("name") or ""
+        low = ipath.lower()
+        pub = (d.get("publisher") or "").lower()
+        # Core Windows OS kernel/boot DLLs & drivers in System32 (e.g. ntoskrnl.exe,
+        # hal.dll, kd.dll, symcryptk.dll, tm.sys) are never listed in Win32_SystemDriver.
+        if not missing_disk and d.get("signed") is True and "microsoft" in pub and low.startswith(("c:\\windows\\system32\\", "\\systemroot\\system32\\")):
+            continue
+        # Services already visible in the registry aren't hidden active rootkits (DE-KRN-006 audits their paths).
+        if drv.source == "CrossView:RegistryServices" and not missing_disk:
+            continue
         key = ipath.lower()
         if key in seen:
             continue
